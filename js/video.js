@@ -1,13 +1,12 @@
-// Encodes frames as a Telegram video sticker: VP9 in WebM, with transparency, no more than 256 KB.
+// Encodes frames as a Telegram video sticker: VP9 in WebM, with transparency.
 import { webm } from './webm.js';
-import { FPS } from './motion.js';
+import { FPS, TOO_DETAILED } from './steps.js';
 import { makeCanvas } from './raster.js';
 
-export const MAX_VIDEO_BYTES = 256 * 1024;
 const CODEC = 'vp09.00.31.08';
 const NEEDS = 'This browser can’t make moving stickers. Use a current version of Chrome, Edge, Safari or Firefox.';
 
-const config = (width, height, bitrate) => ({ codec: CODEC, width, height, bitrate, framerate: FPS, latencyMode: 'quality' });
+const config = (width, height, bitrate, codec = CODEC) => ({ codec, width, height, bitrate, framerate: FPS, latencyMode: 'quality' });
 
 export async function canEncode() {
   if (typeof VideoEncoder === 'undefined') return false;
@@ -83,15 +82,16 @@ export function labelColours(data) {
 /**
  * Encodes pictures to exactly one chunk each. Safari drops frames when it falls behind on its bit budget,
  * which would put colour and transparency out of step. With careful = true, a dropped picture is sent again until it sticks.
+ * With allKeys = true, every chunk is a complete picture of its own.
  */
-async function encodeStream(pictures, width, height, bitrate, careful = false) {
+export async function encodeStream(pictures, width, height, bitrate, { codec = CODEC, allKeys = false, careful = false } = {}) {
   const chunks = [];
   let failure = null;
   const encoder = new VideoEncoder({
     output: chunk => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); chunks.push({ data: labelColours(data), key: chunk.type === 'key' }); },
     error: error => { failure = error; },
   });
-  encoder.configure(config(width, height, bitrate));
+  encoder.configure(config(width, height, bitrate, codec));
   let sent = 0;
   const send = picture => {
     const frame = new VideoFrame(picture, {
@@ -99,7 +99,7 @@ async function encodeStream(pictures, width, height, bitrate, careful = false) {
       timestamp: Math.round((sent * 1e6) / FPS), duration: Math.round(1e6 / FPS),
       colorSpace: { matrix: 'smpte170m', primaries: 'bt709', transfer: 'bt709', fullRange: false },
     });
-    encoder.encode(frame, { keyFrame: sent++ === 0 });
+    encoder.encode(frame, { keyFrame: sent++ === 0 || allKeys });
     frame.close();
   };
   try {
@@ -115,7 +115,7 @@ async function encodeStream(pictures, width, height, bitrate, careful = false) {
   } catch (error) { throw failure ?? error; }
   if (failure) throw failure;
   encoder.close();
-  return chunks.length === pictures.length ? chunks : encodeStream(pictures, width, height, bitrate, true);
+  return chunks.length === pictures.length ? chunks : encodeStream(pictures, width, height, bitrate, { codec, allKeys, careful: true });
 }
 
 /** What to give up, in order, when an animation won't fit: smoothness first, then sharpness. */
@@ -148,12 +148,12 @@ function pictures({ width, height, frames }, { every, soften }) {
 }
 
 /** @param made  { width, height, frames: [{ canvas, hold }] } where hold counts 1/30 s ticks */
-export async function encodeVideo(made) {
+export async function encodeVideo(made, max) {
   if (!(await canEncode())) throw new Error(NEEDS);
   const { width, height } = made;
   const ticks = made.frames.reduce((n, f) => n + f.hold, 0);
   const duration = (ticks * 1000) / FPS;
-  let budget = (MAX_VIDEO_BYTES * 1.2 * 8000) / duration; // bits per second; encoders usually land well under what they're given
+  let budget = (max * 1.2 * 8000) / duration; // bits per second; encoders usually land well under what they're given
   for (const compromise of COMPROMISES) {
     const { colour, alpha } = pictures(made, compromise);
     let before = Infinity;
@@ -166,12 +166,12 @@ export async function encodeVideo(made) {
         width, height, fps: FPS, duration,
         frames: c.map((f, i) => ({ time: Math.round((i * 1000) / FPS), key: f.key && a[i].key, colour: f.data, alpha: a[i].data })),
       });
-      if (file.length <= MAX_VIDEO_BYTES) return { blob: new Blob([file], { type: 'video/webm' }), ext: 'webm', seconds: duration / 1000 };
-      const over = file.length / MAX_VIDEO_BYTES;
+      if (file.length <= max) return { blob: new Blob([file], { type: 'video/webm' }), ext: 'webm' };
+      const over = file.length / max;
       budget = Math.max(60000, budget * Math.min(0.8, 0.85 / over));
       if (file.length > before * 0.85) break; // asking for less has stopped helping
       before = file.length;
     }
   }
-  throw new Error('This animation is too detailed to fit in 256 KB. Raise the speed to shorten it.');
+  throw TOO_DETAILED(max);
 }

@@ -1,35 +1,27 @@
 // One opened PSD: works out its stickers, picks sensible starting visibility, renders artwork.
 import { readPsd, initializeCanvas, getCompositeCanvas } from '../vendor/ag-psd.js';
 import { Compositor, unsupportedFeatures } from './compositor.js';
-import { makeCanvas, alphaBounds } from './raster.js';
+import { Artwork, thin } from './artwork.js';
 import { toSrgb } from './icc.js';
-import { findSpecks, eraseSpecks } from './specks.js';
 
 initializeCanvas((w, h) => new OffscreenCanvas(w, h));
 
-const WORK_SIDE = 640; // artwork is rendered with its longest side between this and twice this
-const FRAME_SIDE = 512; // the same for each frame of an animation
-export const MAX_FRAMES = 89; // just under Telegram's 3 seconds at 30 frames per second
-
 const hasArea = l => (l.right ?? 0) > (l.left ?? 0) && (l.bottom ?? 0) > (l.top ?? 0);
 
-export class PsdDocument {
+export class PsdDocument extends Artwork {
   constructor(buffer) {
-    const magic = String.fromCharCode(...new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)));
-    if (magic !== '8BPS') throw new Error('This isn’t a Photoshop file. Peel opens .psd and .psb files.');
-    this.psd = readPsd(buffer, {
+    const psd = readPsd(buffer, {
       useRawData: true, skipThumbnail: true, skipLinkedFilesData: true,
       imageResourcesWhitelist: ['versionInfo', 'globalAngle', 'globalAltitude', 'iccProfile', 'animations'],
     });
+    super(psd.width, psd.height);
+    this.psd = psd;
     // ag-psd lists the bottom layer first (its README says otherwise). Flip to Photoshop's order.
     const flip = nodes => nodes?.reverse().forEach(layer => flip(layer.children));
     flip(this.psd.children);
-    const { width, height } = this.psd;
-    this.bounds = { left: 0, top: 0, right: width, bottom: height };
     this.compositor = new Compositor(this.psd);
     this.toSrgb = toSrgb(this.psd.imageResources?.iccProfile);
     this.layers = [];
-    this.artCache = new Map();
     const number = (nodes, parent) => nodes.forEach(layer => {
       const id = this.layers.length;
       this.layers.push({ layer, parent });
@@ -147,30 +139,14 @@ export class PsdDocument {
     return true;
   }
 
-  levelFor(rect, side = WORK_SIDE) {
-    const longest = Math.max(rect.right - rect.left, rect.bottom - rect.top);
-    return Math.max(0, Math.floor(Math.log2(longest / side)));
-  }
-
   /**
    * Artwork cropped to its visible pixels.
    * @param root     layer id to render alone, or null for the whole file
    * @param visible  Set of visible layer ids
-   * @param clean    leave out stray specks
+   * @param tidy     { clean, cutout }
    */
-  art(root, visible, clean = false) {
-    const plain = this.cached(`${root}:${this.relevant(root, visible).join()}`, () => this.renderArt(root, visible, false));
-    if (!clean || !plain?.specks) return plain;
-    const cleaned = this.cached(`clean:${root}:${this.relevant(root, visible).join()}`, () => this.renderArt(root, visible, true));
-    return cleaned && { ...cleaned, specks: plain.specks };
-  }
-
-  cached(key, make) {
-    if (this.artCache.has(key)) return this.artCache.get(key);
-    const result = make();
-    if (this.artCache.size > 60) this.artCache.delete(this.artCache.keys().next().value);
-    this.artCache.set(key, result);
-    return result;
+  art(root, visible, tidy = {}) {
+    return this.tidied(`${root}:${this.relevant(root, visible).join()}`, tidy, now => this.renderArt(root, visible, now));
   }
 
   relevant(root, visible) {
@@ -208,28 +184,14 @@ export class PsdDocument {
     return siblings.slice(from, at + 1);
   }
 
-  renderArt(root, visible, clean) {
+  renderArt(root, visible, tidy) {
     if (root === null && !this.hasArtboards && this.matchesSaved(visible)) {
-      const saved = this.savedArt(visible, clean);
+      const saved = this.savedArt(visible, tidy);
       if (saved) return saved;
     }
     const nodes = this.nodesFor(root);
     const isShown = layer => { const id = this.idOf.get(layer); return id === root || visible.has(id); };
-    // Rough pass finds where the artwork is, second pass renders just that area at the right detail.
-    const coarse = this.levelFor(this.bounds);
-    const first = this.crop(this.compositor.render(nodes, isShown, this.bounds, coarse), clean);
-    if (!first) return null;
-    const rect = this.areaOf(first.area, 1 << coarse);
-    const fine = this.levelFor(rect);
-    const best = (fine < coarse && this.crop(this.compositor.render(nodes, isShown, rect, fine), clean, first.size * 2 ** (coarse - fine))) || first;
-    return this.cut(best, 1 << (best === first ? coarse : fine), { redrawn: true, notes: this.notes(nodes, isShown) });
-  }
-
-  areaOf(area, unit) {
-    return {
-      left: Math.max(0, (area.left - 1) * unit), top: Math.max(0, (area.top - 1) * unit),
-      right: Math.min(this.bounds.right, (area.right + 1) * unit), bottom: Math.min(this.bounds.bottom, (area.bottom + 1) * unit),
-    };
+    return this.focus((rect, level) => this.compositor.render(nodes, isShown, rect, level), tidy, { notes: this.notes(nodes, isShown) });
   }
 
   matchesSaved(visible) {
@@ -237,55 +199,22 @@ export class PsdDocument {
   }
 
   /** The flattened picture Photoshop stored in the file: pixel-exact, when it's usable. */
-  savedArt(visible, clean) {
+  savedArt(visible, tidy) {
     if (this.psd.imageResources?.versionInfo?.hasRealMergedData === false && this.layers.length) return null;
     let full;
     try { full = getCompositeCanvas(this.psd); } catch { return null; }
     if (!full) return null;
     const level = this.levelFor(this.bounds);
-    const found = this.crop(this.compositor.shrink(full, 0, 0, level).canvas, clean);
+    const found = this.crop(this.compositor.shrink(full, 0, 0, level).canvas, tidy);
     if (!found) return null;
-    const art = this.cut(found, 1 << level, { redrawn: false, notes: [] });
+    const art = this.cut(found, 1 << level, { notes: [] });
     if (art.opaque && this.layers.length) {
       // Some apps save a white-backed preview even though the layers are transparent.
       const isShown = l => visible.has(this.idOf.get(l));
-      const layers = this.crop(this.compositor.render(this.topLevel, isShown, this.bounds, level), false);
+      const layers = this.crop(this.compositor.render(this.topLevel, isShown, this.bounds, level));
       if (layers && !this.cut(layers, 1 << level, {}).opaque) return null;
     }
     return art;
-  }
-
-  /** Where the artwork is on a canvas, and which specks are on it. With clean, the specks are erased first. */
-  crop(canvas, clean, size = null) {
-    const { width, height } = canvas;
-    const ctx = canvas.getContext('2d');
-    const { data } = ctx.getImageData(0, 0, width, height);
-    let area = alphaBounds(data, width, height);
-    if (!area) return null;
-    size ??= Math.max(area.right - area.left, area.bottom - area.top);
-    const specks = findSpecks(i => data[i * 4 + 3], width, height, size);
-    if (clean && specks.length) {
-      const copy = makeCanvas(width, height, true);
-      copy.drawImage(canvas, 0, 0);
-      eraseSpecks(copy, specks);
-      canvas = copy.canvas;
-      area = alphaBounds(copy.getImageData(0, 0, width, height).data, width, height);
-      if (!area) return null;
-    }
-    return { canvas, area, size, specks: specks.length };
-  }
-
-  cut({ canvas, area, specks }, unit, extra) {
-    const w = area.right - area.left;
-    const h = area.bottom - area.top;
-    const ctx = makeCanvas(w, h);
-    ctx.drawImage(canvas, -area.left, -area.top);
-    const image = ctx.getImageData(0, 0, w, h);
-    const { data } = image;
-    let clear = 0;
-    for (let i = 3; i < data.length; i += 4) if (data[i] < 200) clear++;
-    if (this.toSrgb) { this.toSrgb(data); ctx.putImageData(image, 0, 0); }
-    return { canvas: ctx.canvas, sourceSide: Math.max(w, h) * unit, opaque: clear < (w + h) * 2.1, specks, ...extra };
   }
 
   // ---------- Animation ----------
@@ -334,13 +263,13 @@ export class PsdDocument {
    * @param kind  'timeline' for Photoshop's frames, 'flipbook' for one layer per frame
    * @returns { frames: [canvas], delays: [seconds] | null, ... } or null when there's nothing to see
    */
-  animation(root, visible, kind, clean = false) {
-    const key = `${kind}:${clean}:${root}:${this.relevant(root, visible).join()}`;
-    if (this.lastAnimation?.key !== key) this.lastAnimation = { key, result: this.renderAnimation(root, visible, kind, clean) };
+  async animation(root, visible, kind, { clean = false, cutout = false } = {}) {
+    const key = `${kind}:${clean}:${cutout}:${root}:${this.relevant(root, visible).join()}`;
+    if (this.lastAnimation?.key !== key) this.lastAnimation = { key, result: await this.renderAnimation(root, visible, kind, { clean, cutout }) };
     return this.lastAnimation.result;
   }
 
-  renderAnimation(root, visible, kind, clean) {
+  renderAnimation(root, visible, kind, tidy) {
     const nodes = this.nodesFor(root);
     let steps;
     if (kind === 'timeline') {
@@ -356,52 +285,12 @@ export class PsdDocument {
         isShown: l => { const id = this.idOf.get(l); return id === page || id === root || (visible.has(id) && !isPage.has(id)); },
       }));
     }
-    if (steps.length > MAX_FRAMES) { // more than the time limit can hold, so keep an even spread
-      const every = steps.length / MAX_FRAMES;
-      steps = Array.from({ length: MAX_FRAMES }, (_, i) => {
-        const group = steps.slice(Math.floor(i * every), Math.floor((i + 1) * every));
-        return { ...group[0], delay: group[0].delay && group.reduce((sum, s) => sum + s.delay, 0) };
-      });
-    }
-    const coarse = this.levelFor(this.bounds, FRAME_SIDE / 2);
-    const rough = this.together(steps, nodes, this.bounds, coarse, clean);
-    if (!rough) return null;
-    const rect = this.areaOf(rough.area, 1 << coarse);
-    const fine = this.levelFor(rect, FRAME_SIDE);
-    const best = this.together(steps, nodes, rect, fine, clean, rough.size * 2 ** (coarse - fine)) ?? rough;
-    const unit = 1 << (best === rough ? coarse : fine);
-    const cuts = best.canvases.map(canvas => this.cut({ canvas, area: best.area }, unit, {}));
-    return {
-      frames: cuts.map(c => c.canvas),
+    steps = thin(steps);
+    const draw = (rect, level) => steps.map(({ isShown, changes }) => this.compositor.render(nodes, isShown, rect, level, changes));
+    return this.focusAll(draw, tidy, {
       delays: steps[0].delay ? steps.map(s => s.delay) : null,
-      sourceSide: cuts[0].sourceSide,
-      opaque: cuts.every(c => c.opaque),
-      specks: best.specks,
       notes: this.notes(nodes, l => steps.some(s => s.isShown(l))),
-    };
-  }
-
-  /** Draws every step over the same area, and measures them as if stacked. */
-  together(steps, nodes, rect, level, clean, size = null) {
-    const contexts = steps.map(({ isShown, changes }) => this.compositor.render(nodes, isShown, rect, level, changes).getContext('2d'));
-    const { width, height } = contexts[0].canvas;
-    const most = new Uint8ClampedArray(width * height);
-    for (const ctx of contexts) {
-      const { data } = ctx.getImageData(0, 0, width, height);
-      for (let i = 0; i < most.length; i++) if (data[i * 4 + 3] > most[i]) most[i] = data[i * 4 + 3];
-    }
-    const measure = () => alphaBounds(most, width, height, 4, 1);
-    let area = measure();
-    if (!area) return null;
-    size ??= Math.max(area.right - area.left, area.bottom - area.top);
-    const specks = findSpecks(i => most[i], width, height, size);
-    if (clean && specks.length) {
-      contexts.forEach(ctx => eraseSpecks(ctx, specks));
-      for (const s of specks) for (let y = s.top; y < s.bottom; y++) most.fill(0, y * width + s.left, y * width + s.right);
-      area = measure();
-      if (!area) return null;
-    }
-    return { canvases: contexts.map(c => c.canvas), area, size, specks: specks.length };
+    });
   }
 
   notes(nodes, isShown) {

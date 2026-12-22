@@ -1,33 +1,42 @@
 import { PsdDocument } from './document.js';
-import { finishSticker, encodeSticker } from './sticker.js';
-import { finishFrames, finishMove, speedOf, MOVES, FPS } from './motion.js';
-import { encodeVideo, canEncode } from './video.js';
+import { PictureDocument, pictureType } from './picture.js';
+import { finishStill, finishFrames, finishMove, speedOf, MOVES } from './motion.js';
+import { saveStill, saveMoving, abilities } from './save.js';
+import { TARGETS } from './targets.js';
+import { FPS } from './steps.js';
 
 const documents = new Map();
 let lastMoving = null; // finished frames of the newest moving sticker, so saving doesn't redraw them
 
-function moving({ doc, root, visible, options, motion }) {
+async function moving({ doc, root, visible, options, motion }) {
   const key = JSON.stringify([doc, root, visible, options, motion]);
   if (lastMoving?.key === key) return lastMoving;
   const file = documents.get(doc);
   const shown = new Set(visible);
   const speed = speedOf(motion.speed);
   const still = motion.kind in MOVES;
-  const art = still ? file?.art(root, shown, options.clean) : file?.animation(root, shown, motion.kind, options.clean);
+  const art = still ? file?.art(root, shown, options) : await file?.animation(root, shown, motion.kind, options);
   if (!art) return null;
   const made = still ? finishMove(art.canvas, motion.kind, options, speed) : finishFrames(art, options, speed);
   const ticks = made.frames.reduce((n, f) => n + f.hold, 0);
-  lastMoving = { key, made, info: { ...about(art), width: made.width, height: made.height, seconds: ticks / FPS } };
+  lastMoving = { key, made, info: { ...about(art, made), seconds: ticks / FPS } };
   return lastMoving;
 }
 
-const about = art => ({ opaque: art.opaque, notes: art.notes, small: art.sourceSide < 360, specks: art.specks });
+const about = (art, { width, height }) => ({ opaque: art.opaque, notes: art.notes, small: art.sourceSide < 360, specks: art.specks, backdrop: !!art.backdrop, width, height });
+/** The size of the saved file, which is smaller than the sheet it's drawn on for some targets. */
+const sized = (info, { side }) => {
+  const scale = side / Math.max(info.width, info.height);
+  return { ...info, width: Math.round(info.width * scale), height: Math.round(info.height * scale) };
+};
+const isPsd = buffer => new TextDecoder().decode(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength))) === '8BPS';
 
 const handlers = {
   async open({ doc, buffer }) {
-    const opened = new PsdDocument(buffer);
+    const picture = !isPsd(buffer);
+    const opened = picture ? await PictureDocument.open(buffer, pictureType(buffer)) : new PsdDocument(buffer);
     documents.set(doc, opened);
-    return { result: { ...opened.describe(), canMove: await canEncode() } };
+    return { result: { ...opened.describe(), picture, abilities: await abilities() } };
   },
   async sample() {
     const { samplePsd } = await import('./sample.js');
@@ -35,23 +44,27 @@ const handlers = {
     return { result: buffer, transfer: [buffer] };
   },
   close({ doc }) {
+    documents.get(doc)?.close?.();
     documents.delete(doc);
     lastMoving = null;
     return { result: null };
   },
-  async render({ doc, root, visible, options, motion, encode }) {
+  async render({ doc, root, visible, options, motion, target, encode }) {
+    const goal = TARGETS[target];
+    options = { ...options, square: goal.square };
     if (motion) {
-      const it = moving({ doc, root, visible, options, motion });
+      const it = await moving({ doc, root, visible, options, motion });
       if (!it) return { result: null };
-      if (encode) return { result: { ...it.info, ...(await encodeVideo(it.made)) } };
+      const info = sized(it.info, goal);
+      if (encode) return { result: { ...info, ...(await saveMoving(it.made, goal)) } };
       const frames = await Promise.all(it.made.frames.map(async ({ canvas, hold }) => ({ hold, bitmap: await createImageBitmap(canvas) })));
-      return { result: { ...it.info, frames, fps: FPS }, transfer: frames.map(f => f.bitmap) };
+      return { result: { ...info, frames, fps: FPS }, transfer: frames.map(f => f.bitmap) };
     }
-    const art = documents.get(doc)?.art(root, new Set(visible), options.clean);
+    const art = documents.get(doc)?.art(root, new Set(visible), options);
     if (!art) return { result: null };
-    const { canvas } = finishSticker(art.canvas, options);
-    const info = { ...about(art), width: canvas.width, height: canvas.height };
-    if (encode) return { result: { ...info, ...(await encodeSticker(canvas)) } };
+    const canvas = finishStill(art.canvas, options);
+    const info = sized(about(art, canvas), goal);
+    if (encode) return { result: { ...info, ...(await saveStill(canvas, goal)) } };
     const bitmap = canvas.transferToImageBitmap();
     return { result: { ...info, bitmap }, transfer: [bitmap] };
   },

@@ -1,4 +1,5 @@
 import { zip } from './zip.js';
+import { TARGETS } from './targets.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -45,33 +46,39 @@ function call(entry, type, payload = {}, transfer = []) {
 
 // ---------- State ----------
 
-const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false };
+const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false, target: 'telegram' };
 const options = { ...DEFAULTS };
 try { Object.assign(options, JSON.parse(localStorage.getItem('peel') || '{}')); } catch { /* storage is blocked or damaged */ }
+if (!(options.target in TARGETS)) options.target = DEFAULTS.target;
 
 const docs = [];
 let nextDoc = 1;
 let selected = null; // { doc, root }
-let canMove = true; // whether this browser can encode video
+let abilities = {}; // which kinds of moving files this browser can write
 let current = null; // latest finished render of the selected sticker
 
 const stickersOf = doc => (doc.mode === 'whole' ? [{ doc, root: null }] : doc.roots.filter(id => doc.visible.split.has(id)).map(root => ({ doc, root })));
 const allStickers = () => docs.flatMap(stickersOf);
 const same = (a, b) => !!a && !!b && a.doc === b.doc && a.root === b.root;
-const request = ({ doc, root }) => ({ doc: doc.id, root, visible: [...doc.visible[doc.mode]], options: { ...options } });
+const goal = () => TARGETS[options.target];
+const canMove = () => abilities[goal().moving.as] !== false;
+const request = ({ doc, root }) => {
+  const { target, ...look } = options;
+  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { ...look, cutout: doc.cutout, wear: doc.wear, extras: doc.extras } };
+};
 const signature = s => JSON.stringify(request(s));
 
 /** How a sticker moves, or null. "From your file" choices only count where the file has frames for them. */
 function motionOf({ doc, root }) {
   const { kind, speed } = doc.motion;
-  if (!kind || (kind === 'timeline' && doc.frames < 2) || (kind === 'flipbook' && !(doc.flipbooks[root] > 1))) return null;
+  if (!kind || !canMove() || (kind === 'hold' && !doc.extras.length) || (kind === 'timeline' && doc.frames < 2) || (kind === 'flipbook' && !(doc.flipbooks[root] > 1))) return null;
   return { kind, speed };
 }
 const fullRequest = s => ({ ...request(s), motion: motionOf(s) });
 const fullSignature = s => JSON.stringify(fullRequest(s));
 
 function fileName({ doc, root }, ext) {
-  const base = doc.name.replace(/\.ps[db]$/i, '');
+  const base = doc.name.replace(/\.(ps[db]|png|jpe?g|webp|gif|avif|heic)$/i, '');
   const name = root === null ? base : `${base} ${doc.names.get(root)}`;
   return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'sticker'}.${ext}`;
 }
@@ -116,8 +123,12 @@ async function openFile(file, ready) {
     doc.hiddenBackgrounds = info.hiddenBackgrounds;
     doc.frames = info.frames;
     doc.flipbooks = info.flipbooks ?? {};
-    canMove = info.canMove;
-    doc.motion = { kind: canMove && info.frames > 1 ? 'timeline' : '', speed: 0 };
+    doc.picture = info.picture;
+    doc.cutout = true;
+    doc.wear = '';
+    doc.extras = [];
+    abilities = info.abilities;
+    doc.motion = { kind: info.frames > 1 ? 'timeline' : '', speed: 0 };
     doc.names = new Map();
     const collect = nodes => nodes.forEach(n => { doc.names.set(n.id, n.name); n.children && collect(n.children); });
     collect(doc.tree);
@@ -126,15 +137,15 @@ async function openFile(file, ready) {
     ready(doc);
   } catch (error) {
     entry.load -= file.size;
-    say(`${file.name} didn’t open. ${friendly(error)}`);
+    say(`${file.name} didn’t open. ${friendly(error, /\.ps[db]$/i.test(file.name))}`);
   }
 }
 
-function friendly({ message }) {
+function friendly({ message }, photoshop = selected?.doc.picture === false) {
   if (/Color mode not supported/i.test(message)) return 'Its colour mode isn’t supported. In Photoshop choose Image > Mode > RGB Color, save, and try again.';
-  if (/memory|allocation|too large/i.test(message)) return 'It’s too large for this browser. Shrink the image in Photoshop and try again.';
+  if (/memory|allocation|too large/i.test(message)) return 'It’s too large for this browser. Shrink the picture and try again.';
   if (/^(This|Your|Its) /.test(message)) return message;
-  return 'The file may be damaged. Open it in Photoshop, save a copy, and try that.';
+  return photoshop ? 'The file may be damaged. Open it in Photoshop, save a copy, and try that.' : 'The file may be damaged. Save it again as a PNG and try that.';
 }
 
 function closeDoc(doc) {
@@ -152,6 +163,57 @@ function reset() {
   $('start').hidden = false;
   $('work').hidden = true;
   $('add').hidden = true;
+}
+
+// ---------- Preview: large, and at the size it has in a chat ----------
+
+const minis = [...document.querySelectorAll('.mini')];
+const scratch = [document.createElement('canvas'), document.createElement('canvas')];
+
+/** Shrinks in halves, so fine lines survive in browsers that skip pixels. */
+function paintSmall(canvas, bitmap) {
+  let source = bitmap;
+  let [w, h] = [bitmap.width, bitmap.height];
+  for (let i = 0; w > canvas.width * 2; i++) {
+    const step = scratch[i % 2];
+    const [sw, sh] = [w, h];
+    w = Math.ceil(w / 2);
+    h = Math.ceil(h / 2);
+    step.width = w; // also clears it
+    step.height = h;
+    step.getContext('2d').drawImage(source, 0, 0, sw, sh, 0, 0, w, h);
+    source = step;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, 0, 0, w, h, 0, 0, canvas.width, canvas.height);
+}
+
+function paint(bitmap) {
+  const canvas = $('preview');
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0);
+  minis.forEach(mini => { if (mini.offsetParent) paintSmall(mini, bitmap); });
+}
+
+/** Typical sizes on a phone, in CSS pixels. Emoji appear large on their own and small in a line of text. */
+const CHAT_SIZE = { telegram: 170, 'telegram-emoji': 96, whatsapp: 140, emoji: 48 };
+
+function setUpChat({ doc }, { width, height }) {
+  $('chat').hidden = false;
+  $('inline-line').hidden = goal().thing !== 'emoji';
+  $('chat-line').textContent = doc.extras.length || doc.wear ? 'Are we celebrating?' : 'How’s it going?';
+  $('mini').dataset.size = CHAT_SIZE[options.target];
+  for (const mini of minis) {
+    const scale = mini.dataset.size / Math.max(width, height);
+    const dense = Math.max(1, devicePixelRatio || 1);
+    mini.style.width = `${width * scale}px`;
+    mini.style.height = `${height * scale}px`;
+    mini.width = Math.max(1, Math.round(width * scale * dense));
+    mini.height = Math.max(1, Math.round(height * scale * dense));
+  }
 }
 
 // ---------- Playing moving stickers ----------
@@ -206,10 +268,7 @@ const player = {
     const frame = this.frames.find(f => (left -= f.hold) < 0) ?? this.frames[this.frames.length - 1];
     if (frame === this.shown) return;
     this.shown = frame;
-    const canvas = $('preview');
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(frame.bitmap, 0, 0);
+    paint(frame.bitmap);
   },
 };
 $('play').addEventListener('click', () => player.toggle());
@@ -250,16 +309,18 @@ async function render() {
 
 function show(sticker, key, result) {
   const canvas = $('preview');
-  canvas.width = result.width;
-  canvas.height = result.height;
+  const { width, height } = result.bitmap ?? result.frames[0].bitmap;
+  canvas.width = width;
+  canvas.height = height;
+  canvas.hidden = false;
+  setUpChat(sticker, { width, height });
   if (result.frames) player.start(result);
   else {
     player.stop();
-    canvas.getContext('2d').drawImage(result.bitmap, 0, 0);
+    paint(result.bitmap);
     paintThumb(sticker, signature(sticker), result.bitmap);
     result.bitmap.close();
   }
-  canvas.hidden = false;
   $('placeholder').textContent = '';
   const identity = `${sticker.doc.id}:${sticker.root}`;
   if (shownKey !== identity) {
@@ -270,7 +331,7 @@ function show(sticker, key, result) {
   }
   current = { sticker, key, file: null };
   drawNotes(sticker, result);
-  $('facts').textContent = `${describe(result)}. ${result.frames ? 'Making the video…' : ''}`;
+  $('facts').textContent = `${describe(result)}. ${result.frames ? 'Saving…' : ''}`;
   $('download').disabled = false;
   clearTimeout(encodeTimer);
   encodeTimer = setTimeout(() => prepare(current, result), result.frames ? 600 : 250);
@@ -284,7 +345,7 @@ async function prepare(item, result) {
     const file = await encode(item.sticker);
     if (current !== item) return;
     item.file = file;
-    $('facts').textContent = `${describe(result)}, ${Math.max(1, Math.round(file.size / 1024))} KB. Fits Telegram’s rules.`;
+    $('facts').textContent = `${describe(result)}, ${Math.max(1, Math.round(file.size / 1024))} KB. ${goal().fits}`;
   } catch (error) {
     if (current === item) $('facts').textContent = error.message;
   }
@@ -298,6 +359,7 @@ async function encode(sticker) {
 function showPlaceholder(text) {
   player.stop();
   $('preview').hidden = true;
+  $('chat').hidden = true;
   $('placeholder').textContent = text;
   $('facts').textContent = '';
   $('notes').replaceChildren();
@@ -306,12 +368,17 @@ function showPlaceholder(text) {
   shownKey = null;
 }
 
-function drawNotes({ doc }, { opaque, notes, small, specks }) {
+function drawNotes({ doc }, { opaque, notes, small, specks, backdrop }) {
   const out = [];
   if (doc.mode === 'whole' && doc.hiddenBackgrounds.length && !doc.noticed) {
     const names = doc.hiddenBackgrounds.map(n => `“${n}”`).join(' and ');
     const note = el('p', { className: 'note' }, `Peel hid ${names} so your sticker is see-through around the edges.`);
     note.append(el('button', { type: 'button', textContent: 'Got it', onclick: () => { doc.noticed = true; note.remove(); } }));
+    out.push(note);
+  }
+  if (backdrop) {
+    const note = el('p', { className: 'note' }, doc.cutout ? 'Removed the plain background.' : 'This has a plain background.');
+    note.append(el('button', { type: 'button', textContent: doc.cutout ? 'Put back' : 'Remove it', onclick: () => { doc.cutout = !doc.cutout; render(); } }));
     out.push(note);
   }
   if (specks) {
@@ -320,7 +387,9 @@ function drawNotes({ doc }, { opaque, notes, small, specks }) {
     note.append(el('button', { type: 'button', textContent: options.clean ? 'Put back' : 'Clean up', onclick: () => $('clean').click() }));
     out.push(note);
   }
-  if (opaque) out.push(el('p', { className: 'note' }, 'This artwork has no see-through areas, so the sticker will be a rectangle. Hide the background layer, or erase it in Photoshop.'));
+  if (opaque && !backdrop) {
+    out.push(el('p', { className: 'note' }, `This has no see-through areas, so the sticker will be a rectangle. ${doc.picture ? 'Pictures with a plain or see-through background get a cut-out shape.' : 'Hide the background layer, or erase it in Photoshop.'}`));
+  }
   if (small) out.push(el('p', { className: 'note' }, 'This artwork is small and may look soft at sticker size.'));
   if (notes.length) out.push(el('p', { className: 'note' }, `Colours or effects may differ from Photoshop, because this artwork uses ${new Intl.ListFormat('en').format(notes)}. For an exact match, hide the background in Photoshop, save, and drop the file in again.`));
   $('notes').replaceChildren(...out);
@@ -351,11 +420,22 @@ function drawTray() {
   refreshThumbs();
 }
 
-/** Telegram starts still and moving packs with different commands. */
+/** How to add the sticker, which depends on the app and on whether it moves. */
 function drawSteps() {
+  const { target } = options;
   const moving = allStickers().map(s => !!motionOf(s));
-  $('command').textContent = moving.length && moving.every(Boolean) ? '/newvideo' : '/newpack';
-  $('mixed').hidden = !(moving.includes(true) && moving.includes(false));
+  const allMove = moving.length > 0 && moving.every(Boolean);
+  const someMove = moving.includes(true);
+  document.querySelectorAll('#how [data-for]').forEach(part => { part.hidden = part.dataset.for !== target; });
+  if (target === 'whatsapp') {
+    $('whatsapp-still').hidden = allMove;
+    $('whatsapp-moving').hidden = !someMove;
+  }
+  $('how-title').textContent = { telegram: 'Add it to Telegram', 'telegram-emoji': 'Add it to Telegram', whatsapp: 'Add it to WhatsApp', emoji: 'Add it to Discord or Slack' }[target];
+  $('command').textContent = allMove ? '/newvideo' : '/newpack';
+  $('emoji-kind').textContent = allMove ? 'video' : 'static';
+  document.querySelectorAll('.mixed').forEach(part => { part.hidden = !someMove || allMove; });
+  $('download').textContent = `Download ${goal().thing}`;
 }
 
 function removeSticker({ doc, root }) {
@@ -403,6 +483,7 @@ function select(sticker) {
   drawTray();
   drawLayers(changedDoc);
   drawMotion();
+  drawParty();
   render();
 }
 
@@ -412,15 +493,70 @@ function drawMotion() {
   const has = { timeline: doc.frames > 1, flipbook: doc.flipbooks[root] > 1 };
   for (const o of choices) if (o.value in has) o.hidden = o.disabled = !has[o.value];
   $('own-frames').hidden = !has.timeline && !has.flipbook;
+  $('hold').hidden = $('hold').disabled = !doc.extras.length;
   const motion = motionOf(selected);
   $('motion').value = motion?.kind ?? '';
-  $('motion').disabled = !canMove;
-  $('no-motion').hidden = canMove;
+  $('motion').disabled = !canMove();
+  $('no-motion').hidden = canMove();
   $('speed-row').hidden = !motion;
   $('speed').value = doc.motion.speed;
   const factor = 2 ** (doc.motion.speed / 2);
   $('speed-value').textContent = `${factor.toFixed(factor < 1 ? 2 : 1).replace(/\.?0+$/, '')}×`;
 }
+
+// ---------- Party ----------
+
+const extras = [...document.querySelectorAll('input[name=extra]')];
+
+function drawParty() {
+  const { doc } = selected;
+  $('wear').value = doc.wear;
+  extras.forEach(box => { box.checked = doc.extras.includes(box.value); });
+  $('party').textContent = doc.beforeParty ? 'Different party' : 'Party mode';
+  $('party-over').hidden = !doc.beforeParty;
+}
+
+function partyChanged() {
+  drawMotion();
+  drawParty();
+  drawSteps();
+  render();
+}
+
+const PARTY_MOVES = ['wiggle', 'bounce', 'dance', 'jelly', 'peekaboo', 'spin', 'backflip', 'coin', 'zoomies', 'heartbeat', 'float'];
+const PARTY_WEAR = ['party', 'party', 'crown', 'cat', 'bunny', 'bow', 'flower', '']; // hats twice: it's a party
+const PARTY_EXTRAS = [['confetti'], ['confetti', 'rainbow'], ['hearts'], ['sparkles'], ['sparkles', 'rainbow'], ['bubbles'], ['music'], ['music', 'rainbow'], ['confetti', 'music']];
+
+/** A random pick that's different from last time. */
+const another = (list, last) => { const rest = list.filter(x => String(x) !== String(last)); return rest[Math.floor(Math.random() * rest.length)]; };
+
+$('party').addEventListener('click', () => {
+  const { doc } = selected;
+  doc.beforeParty ??= { motion: { ...doc.motion }, wear: doc.wear, extras: doc.extras };
+  const keepsOwnFrames = doc.frames > 1 && doc.beforeParty.motion.kind === 'timeline';
+  if (canMove() && !keepsOwnFrames) doc.motion.kind = another(PARTY_MOVES, doc.motion.kind);
+  doc.wear = another(PARTY_WEAR, doc.wear);
+  doc.extras = another(PARTY_EXTRAS, doc.extras);
+  $('party').classList.remove('go');
+  void $('party').offsetWidth; // restart the animation
+  $('party').classList.add('go');
+  partyChanged();
+});
+$('party-over').addEventListener('click', () => {
+  const { doc } = selected;
+  Object.assign(doc, doc.beforeParty, { beforeParty: null });
+  partyChanged();
+  $('party').focus();
+});
+$('wear').addEventListener('change', e => { selected.doc.wear = e.target.value; partyChanged(); });
+extras.forEach(box => box.addEventListener('change', () => {
+  const { doc } = selected;
+  doc.extras = extras.filter(b => b.checked).map(b => b.value);
+  // Confetti should fall, so extras on a still sticker set it moving. Choosing "None" afterwards freezes them.
+  if (box.checked && !motionOf(selected)) doc.motion.kind = 'hold';
+  if (!doc.extras.length && doc.motion.kind === 'hold') doc.motion.kind = '';
+  partyChanged();
+}));
 
 function drawLayers() {
   const { doc } = selected;
@@ -468,6 +604,12 @@ $('shadow').checked = options.shadow;
 $('outline').addEventListener('input', e => { options.outline = +e.target.value; optionsChanged(); });
 $('outline-color').addEventListener('input', e => { options.outlineColor = e.target.value; optionsChanged(); });
 $('shadow').addEventListener('change', e => { options.shadow = e.target.checked; optionsChanged(); });
+$('target').value = options.target;
+$('target').addEventListener('change', e => {
+  options.target = e.target.value;
+  if (selected) { drawMotion(); drawSteps(); }
+  optionsChanged();
+});
 $('clean').checked = options.clean;
 $('clean').addEventListener('change', e => { options.clean = e.target.checked; optionsChanged(); });
 optionsChanged();
@@ -560,4 +702,12 @@ addEventListener('drop', e => {
   depth = 0;
   document.body.classList.remove('dragging');
   openFiles(e.dataTransfer.files);
+});
+
+addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files ?? [])];
+  if (!files.length) return;
+  e.preventDefault();
+  // Copied pictures all arrive with the same made-up name.
+  openFiles(files.map(f => (/^image\.\w+$/.test(f.name) ? new File([f], f.name.replace('image', 'Pasted picture'), { type: f.type }) : f)));
 });

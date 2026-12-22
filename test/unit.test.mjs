@@ -12,6 +12,12 @@ import { timing, speedOf, MOVES, MAX_TICKS } from '../js/motion.js';
 import { webm } from '../js/webm.js';
 import { bleed, toPlanes } from '../js/video.js';
 import { toSrgb } from '../js/icc.js';
+import { gif, writeGif, lzw } from '../js/gif.js';
+import { animate, codeLengths } from '../js/webp.js';
+import { findBackdrop, eraseBackdrop } from '../js/backdrop.js';
+import { steps } from '../js/steps.js';
+import { TARGETS } from '../js/targets.js';
+import { OUTFITS, EXTRAS } from '../js/party.js';
 
 test('one side is always exactly 512 and the other never exceeds it', () => {
   for (const [w, h] of [[1000, 1000], [3000, 200], [200, 3000], [5, 4000], [4000, 5], [511, 512], [37, 41], [1, 1]]) {
@@ -157,4 +163,114 @@ test('Adobe RGB is converted to sRGB', () => {
   assert.deepEqual([...px.slice(8, 11)], [9, 9, 9]);
   assert.equal(toSrgb(undefined), null);
   assert.equal(toSrgb(new Uint8Array(500)), null);
+});
+
+test('GIF pictures survive a round trip, see-through parts included', () => {
+  const w = 40;
+  const h = 30;
+  const shot = shift => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 5; y < 25; y++) for (let x = 5 + shift; x < 25 + shift; x++) data.set([x < 15 ? 255 : 0, 128, y * 10, 255], (y * w + x) * 4);
+    return data;
+  };
+  const file = writeGif(w, h, [{ data: shot(0), from: 0, to: 3 }, { data: shot(9), from: 3, to: 6 }], 255);
+  assert.equal(String.fromCharCode(...file.subarray(0, 6)), 'GIF89a');
+  const clear = file[11];
+  let at = 13 + 3 * 2 ** ((file[10] & 7) + 1) + 19;
+  const found = [];
+  while (file[at] === 0x21) {
+    const delay = file[at + 4] | (file[at + 5] << 8);
+    const [left, top, gw, gh] = [9, 11, 13, 15].map(k => file[at + k] | (file[at + k + 1] << 8));
+    const bits = file[at + 18];
+    at += 19;
+    const packed = [];
+    while (file[at]) { packed.push(...file.subarray(at + 1, at + 1 + file[at])); at += file[at] + 1; }
+    at++;
+    found.push({ delay, left, top, gw, gh, pixels: unlzw(packed, bits) });
+  }
+  assert.equal(file[at], 0x3b);
+  assert.deepEqual(found.map(f => [f.delay, f.left, f.top, f.gw, f.gh, f.pixels.length]), [[10, 5, 5, 20, 20, 400], [10, 14, 5, 20, 20, 400]]);
+  assert.ok(found.every(f => !f.pixels.includes(clear)));
+});
+
+test('GIF compression copes with noise that fills its table', () => {
+  let seed = 7;
+  const noise = Uint8Array.from({ length: 60000 }, () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 16 & 255);
+  assert.deepEqual(unlzw(lzw(noise, 8), 8), [...noise]);
+});
+
+function unlzw(bytes, bits) {
+  const [clear, end] = [1 << bits, (1 << bits) + 1];
+  let [size, table, last, held, count] = [bits + 1, null, null, 0, 0];
+  const out = [];
+  for (const b of bytes) {
+    held |= b << count;
+    count += 8;
+    while (count >= size) {
+      const code = held & ((1 << size) - 1);
+      held >>>= size;
+      count -= size;
+      if (code === end) return out;
+      if (code === clear) { table = Array.from({ length: clear + 2 }, (_, i) => [i]); size = bits + 1; last = null; continue; }
+      const run = table[code] ?? [...last, last[0]];
+      for (const v of run) out.push(v);
+      if (last && table.length < 4096) table.push([...last, run[0]]);
+      if (table.length === 1 << size && size < 12) size++;
+      last = run;
+    }
+  }
+  return out;
+}
+
+test('code lengths stay within their limit and use every code', () => {
+  const counts = Array.from({ length: 40 }, (_, i) => Math.round(1.6 ** i)); // steep enough to need the limit
+  const lengths = codeLengths(counts, 15);
+  assert.ok(Math.max(...lengths) <= 15);
+  assert.equal(lengths.reduce((s, l) => s + 2 ** -l, 0), 1);
+});
+
+test('animated WebP has the sizes and times it was given', () => {
+  const file = animate(512, 512, [{ chunks: new Uint8Array(10), ms: 40 }, { chunks: new Uint8Array(4), ms: 60 }]);
+  const view = new DataView(file.buffer);
+  assert.equal(view.getUint32(4, true), file.length - 8);
+  assert.equal(file[20], 0x12); // animated, with transparency
+  const first = 30 + 14;
+  assert.equal(String.fromCharCode(...file.subarray(first, first + 4)), 'ANMF');
+  assert.equal(file[first + 8 + 12], 40);
+});
+
+test('a plain background is found and removed, and the same colour inside is kept', () => {
+  const [w, h] = [40, 40];
+  const data = new Uint8ClampedArray(w * h * 4).fill(255);
+  const at = (x, y) => (y * w + x) * 4;
+  for (let y = 10; y < 30; y++) for (let x = 10; x < 30; x++) data.set([200, 40, 40, 255], at(x, y));
+  for (let y = 17; y < 23; y++) for (let x = 17; x < 23; x++) data.set([255, 255, 255, 255], at(x, y));
+  const colour = findBackdrop(data, w, h);
+  assert.deepEqual(colour, [255, 255, 255]);
+  eraseBackdrop(data, w, h, colour);
+  assert.equal(data[at(2, 2) + 3], 0);
+  assert.equal(data[at(20, 20) + 3], 255);
+  assert.equal(data[at(12, 12) + 3], 255);
+  for (let i = 0; i < w * h; i++) data.set([i % 251, (i * 7) % 253, (i * 13) % 241, 255], i * 4);
+  assert.equal(findBackdrop(data, w, h), null);
+});
+
+test('fewer pictures still cover the whole time', () => {
+  const [a, b] = [{}, {}];
+  assert.deepEqual(steps([{ canvas: a, hold: 5 }, { canvas: b, hold: 2 }], 3), [{ canvas: a, from: 0, to: 6 }, { canvas: b, from: 6, to: 7 }]);
+});
+
+test('GIFs keep to the most pictures allowed', () => {
+  const canvas = () => ({ getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray(64).fill(200) }) }) });
+  const { blob } = gif({ width: 4, height: 4, frames: Array.from({ length: 89 }, () => ({ canvas: canvas(), hold: 1 })) }, 1e6, 50);
+  return blob.arrayBuffer().then(b => assert.equal([...new Uint8Array(b)].filter((v, i, a) => v === 0x21 && a[i + 1] === 0xf9).length, 45));
+});
+
+test('every movement and every target in the menus exists', () => {
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const values = id => [...page.match(new RegExp(`<select id="${id}">([^]*?)</select>`))[1].matchAll(/value="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(values('motion').filter(v => !['timeline', 'flipbook'].includes(v)).sort(), Object.keys(MOVES).sort());
+  assert.deepEqual(values('target').sort(), Object.keys(TARGETS).sort());
+  assert.deepEqual(values('wear').sort(), Object.keys(OUTFITS).sort());
+  assert.deepEqual([...page.matchAll(/name="extra" value="(\w+)"/g)].map(m => m[1]).sort(), [...EXTRAS].sort());
 });

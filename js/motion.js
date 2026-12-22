@@ -1,32 +1,64 @@
-// Turns artwork into the frames of a moving sticker.
+// Puts a sticker together: artwork, outfit, outline, shadow, floating extras, and how it all moves.
 import { makeCanvas } from './raster.js';
-import { fitSticker, withOutline, castShadow } from './sticker.js';
+import { fitSticker, outlined, joined, castShadow } from './sticker.js';
+import { sprinkle, floats, dress } from './party.js';
+import { FPS } from './steps.js';
 
-export const FPS = 30;
 export const MAX_TICKS = 89; // just under Telegram's limit of 3 seconds
+const EXTRAS_TICKS = 54; // extras need a moment to drift by, so short loops repeat until they've had it
 
 const TAU = Math.PI * 2;
 const wave = t => Math.sin(t * TAU);
+/** A soft bump between two moments, and 0 the rest of the time. */
+const bump = (t, from, to) => (t > from && t < to ? Math.sin((Math.PI * (t - from)) / (to - from)) ** 2 : 0);
+const hop = (t, from, to) => (t > from && t < to ? 4 * ((t - from) / (to - from)) * (1 - (t - from) / (to - from)) : 0);
+const ease = t => t * t * (3 - 2 * t);
 
 /**
  * Ready-made movements. `seconds` is one loop at normal speed.
- * `at(t)` gives the pose for t in 0..1: turn (radians), size, squash (wider and shorter), and shifts as a share of the artwork.
+ * `at(t)` gives the pose for t in 0..1: turn (radians), size, squash (wider and shorter), wide (width only), and shifts as a share of the artwork.
  * `pivot` is the point it turns and grows around, as a share of the artwork's box.
+ * `window` hides whatever leaves the artwork's own box, plus a little headroom.
+ * Every loop starts on a clear view of the artwork, because apps show the first frame when nothing is moving.
  */
 export const MOVES = {
-  wiggle: { seconds: 0.8, pivot: [0.5, 0.6], at: t => ({ turn: 0.13 * wave(t) }) },
+  hold: { seconds: 2.4, pivot: [0.5, 0.5], at: () => ({}) },
+  float: { seconds: 2.4, pivot: [0.5, 0.5], at: t => ({ y: -0.05 * wave(t), turn: 0.035 * Math.sin(TAU * t + 1) - 0.035 * Math.sin(1) }) },
   sway: { seconds: 2, pivot: [0.5, 1], at: t => ({ turn: 0.1 * wave(t) }) },
+  pulse: { seconds: 1, pivot: [0.5, 0.5], at: t => ({ size: 0.94 - 0.06 * Math.cos(t * TAU) }) },
+  heartbeat: { seconds: 1.1, pivot: [0.5, 0.6], at: t => ({ size: 0.9 + 0.1 * bump(t, 0.1, 0.34) + 0.07 * bump(t, 0.32, 0.56) }) },
+  wiggle: { seconds: 0.8, pivot: [0.5, 0.6], at: t => ({ turn: 0.13 * wave(t) }) },
   bounce: {
     seconds: 0.9, pivot: [0.5, 1],
+    at: t => (t < 0.8 ? { y: -0.22 * hop(t, 0, 0.8), squash: -0.04 * Math.sin(Math.PI * (t / 0.8)) } : { squash: 0.12 * Math.sin((Math.PI * (t - 0.8)) / 0.2) }),
+  },
+  dance: {
+    seconds: 1, pivot: [0.5, 1],
+    at: t => ({ x: 0.07 * wave(t), turn: 0.11 * wave(t), y: -0.07 * wave(t) ** 2, squash: 0.05 * Math.cos(2 * TAU * t) }),
+  },
+  jelly: { seconds: 1.2, pivot: [0.5, 1], at: t => ({ squash: 0.16 * Math.sin(3 * TAU * t) * (1 - t) ** 1.5, turn: 0.03 * Math.sin(2 * TAU * t) * (1 - t) }) },
+  peekaboo: {
+    seconds: 2, pivot: [0.5, 1], window: true,
     at: t => {
-      const air = 0.8; // the rest of the loop is the squash on landing
-      if (t < air) { const p = t / air; return { y: -0.22 * 4 * p * (1 - p), squash: -0.04 * Math.sin(Math.PI * p) }; }
-      return { squash: 0.12 * Math.sin((Math.PI * (t - air)) / (1 - air)) };
+      const down = t < 0.45 ? 0 : t < 0.58 ? ease((t - 0.45) / 0.13) : t < 0.76 ? 1 : t < 0.88 ? 1 - ease((t - 0.76) / 0.12) : 0;
+      return { y: down * 1.12, squash: t >= 0.88 ? -0.09 * Math.sin((Math.PI * (t - 0.88)) / 0.12) : 0.03 * wave(Math.min(1, t / 0.45)) };
     },
   },
-  pulse: { seconds: 1, pivot: [0.5, 0.5], at: t => ({ size: 0.94 - 0.06 * Math.cos(t * TAU) }) },
-  spin: { seconds: 2, pivot: [0.5, 0.5], at: t => ({ turn: t * TAU }) },
   shake: { seconds: 0.4, pivot: [0.5, 0.5], at: t => ({ x: 0.02 * wave(t * 2), y: 0.012 * wave(t * 3), turn: 0.025 * wave(t) }) },
+  spin: { seconds: 2, pivot: [0.5, 0.5], at: t => ({ turn: t * TAU }) },
+  backflip: {
+    seconds: 1.3, pivot: [0.5, 0.5],
+    at: t => {
+      const air = Math.min(1, Math.max(0, (t - 0.18) / 0.56));
+      const squash = 0.14 * bump(t, 0, 0.2) + 0.12 * bump(t, 0.73, 0.95);
+      return { turn: -TAU * ease(air), y: squash / 2 - 0.42 * hop(t, 0.18, 0.74), squash };
+    },
+  },
+  coin: { seconds: 1.6, pivot: [0.5, 0.5], at: t => ({ wide: Math.cos(TAU * ease(t)), y: -0.04 * bump(t, 0, 1) }) },
+  zoomies: {
+    seconds: 1.5, pivot: [0.5, 1], window: true,
+    at: t => ({ x: t < 0.5 ? 2.3 * t : 2.3 * (t - 1), y: -0.06 * Math.abs(Math.sin(2 * TAU * t)), turn: 0.06 * Math.sin(2 * TAU * t) }),
+  },
 };
 
 /** Slider position to speed: 0 is normal, each 2 steps doubles or halves it. */
@@ -34,9 +66,8 @@ export const speedOf = steps => 2 ** (steps / 2);
 
 /** Which picture shows at each tick of 1/30 s, given how long each should stay up. Always fits the time limit. */
 export function timing(delays, speed = 1) {
-  const total = delays.reduce((a, b) => a + b, 0) / speed;
-  const ticks = Math.min(MAX_TICKS, Math.max(Math.min(delays.length, MAX_TICKS), Math.round(total * FPS)));
   const sum = delays.reduce((a, b) => a + b, 0);
+  const ticks = Math.min(MAX_TICKS, Math.max(Math.min(delays.length, MAX_TICKS), Math.round((sum / speed) * FPS)));
   let index = 0;
   let until = delays[0] / sum;
   return Array.from({ length: ticks }, (_, tick) => {
@@ -45,35 +76,15 @@ export function timing(delays, speed = 1) {
   });
 }
 
-/** Ticks as [{ canvas, hold }], with repeats joined into one longer frame. */
-function held(order, canvases) {
-  const out = [];
-  let last = null;
-  for (const i of order) {
-    if (i === last) out[out.length - 1].hold++;
-    else out.push({ canvas: canvases[i], hold: 1 });
-    last = i;
-  }
-  return out;
+/** Repeats a short loop so that floating extras get time to drift. */
+export function stretch(loop, busy) {
+  const times = busy ? Math.max(1, Math.min(Math.ceil(EXTRAS_TICKS / loop.length), Math.floor(MAX_TICKS / loop.length))) : 1;
+  return Array.from({ length: times }, () => loop).flat();
 }
 
-/** Frames from the file itself. */
-export function finishFrames({ frames, delays }, options, speed) {
-  const order = timing(delays ?? frames.map(() => 1 / 8), speed);
-  const used = new Set(order);
-  const fit = fitSticker(frames[0].width, frames[0].height, { ...options, even: true });
-  const canvases = frames.map((frame, i) => {
-    if (!used.has(i)) return null;
-    const ctx = makeCanvas(fit.width, fit.height, true);
-    if (options.shadow) castShadow(ctx);
-    ctx.drawImage(withOutline(frame, fit, options, 1, used.size <= 12), 0, 0);
-    return ctx.canvas;
-  });
-  return { width: fit.width, height: fit.height, frames: held(order, canvases) };
-}
-
-const matrix = ({ turn = 0, size = 1, squash = 0, x = 0, y = 0 }, [px, py], w, h) => {
-  const sx = size * (1 + squash);
+const matrix = ({ turn = 0, size = 1, squash = 0, wide = 1, x = 0, y = 0 }, [px, py], w, h) => {
+  // Never quite edge-on: a picture with no width at all can't be drawn.
+  const sx = size * (1 + squash) * (Math.abs(wide) < 0.03 ? 0.03 : wide);
   const sy = size * (1 - squash);
   const cos = Math.cos(turn);
   const sin = Math.sin(turn);
@@ -99,12 +110,8 @@ function rim(art) {
   return points;
 }
 
-/** Moves still artwork around. */
-export function finishMove(art, move, options, speed) {
-  const { seconds, pivot, at } = MOVES[move];
-  const ticks = Math.min(MAX_TICKS, Math.max(6, Math.round((seconds / speed) * FPS)));
-  const poses = Array.from({ length: ticks }, (_, i) => matrix(at(i / ticks), pivot, art.width, art.height));
-  // Room for every pose, so nothing is cut off at any point in the loop.
+/** Room for every pose, so nothing is cut off at any point in the loop. */
+function roomFor(art, poses) {
   const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   const points = rim(art);
   for (const [a, b, c, d, e, f] of poses) {
@@ -117,26 +124,95 @@ export function finishMove(art, move, options, speed) {
       if (Y > box.bottom) box.bottom = Y;
     }
   }
+  return box;
+}
+
+/** Floating extras need air around the artwork, and look odd on a very narrow sticker. */
+function addAir(box) {
   const w = box.right - box.left;
   const h = box.bottom - box.top;
-  const fit = fitSticker(w, h, { ...options, even: true });
-  const scale = Math.min(fit.w / w, fit.h / h);
-  // The outline is drawn once and moves with the artwork. The shadow is cast per frame, so it always falls downwards.
-  const margin = options.outline + 2;
-  const zoom = 2;
-  const body = withOutline(art, {
-    width: art.width * scale + margin * 2, height: art.height * scale + margin * 2,
-    x: margin, y: margin, w: art.width * scale, h: art.height * scale,
-  }, options, zoom, false);
-  const frames = poses.map(([a, b, c, d, e, f]) => {
+  const dx = (Math.max(w * 1.18, h * 0.85) - w) / 2;
+  const dy = (Math.max(h * 1.14, w * 0.85) - h) / 2;
+  return { left: box.left - dx, right: box.right + dx, top: box.top - dy, bottom: box.bottom + dy };
+}
+
+/**
+ * Draws a sticker for every tick.
+ * @param arts   pictures, all the same size
+ * @param loop   [{ art: index, pose: matrix }], one per tick
+ * @param still  one picture instead of a loop
+ */
+function assemble(arts, loop, options, { still = false, window = null } = {}) {
+  const busy = floats(options.extras).length > 0;
+  const rainbow = options.extras?.includes('rainbow') ?? false;
+  const look = { ...options, outline: rainbow ? Math.max(options.outline, 8) : options.outline };
+  const { width: aw, height: ah } = arts[0];
+  const poses = [...new Set(loop.map(l => l.pose))];
+  const moves = poses.length > 1;
+  let box = window ?? (moves ? roomFor(arts[0], poses) : { left: 0, top: 0, right: aw, bottom: ah });
+  if (busy) box = addAir(box);
+  const w = box.right - box.left;
+  const h = box.bottom - box.top;
+  const fit = fitSticker(w, h, { ...look, even: !still });
+  const [sx, sy] = [fit.w / w, fit.h / h];
+  // The outline is drawn once per picture and moves with it. The shadow is cast per frame, so it always falls downwards.
+  const margin = look.outline + 2;
+  const zoom = moves ? 2 : 1;
+  const used = new Set(loop.map(l => l.art));
+  const fine = !moves && used.size <= 12;
+  const [bw, bh] = [aw * sx, ah * sy];
+  const bodies = arts.map((art, i) => (used.has(i) ? outlined(art, { width: bw + margin * 2, height: bh + margin * 2, x: margin, y: margin, w: bw, h: bh }, look, zoom, fine) : null));
+  const plain = bodies.map(b => b && !rainbow && joined(b));
+  const frames = [];
+  let before = null;
+  loop.forEach((now, tick) => {
+    const animated = busy || rainbow;
+    if (!animated && before && before.art === now.art && before.pose === now.pose) { frames[frames.length - 1].hold++; return; }
+    before = now;
+    const t = still ? 0.15 : tick / loop.length;
     const ctx = makeCanvas(fit.width, fit.height, true);
-    if (options.shadow) castShadow(ctx);
-    const left = fit.x + (fit.w - w * scale) / 2 + (e - box.left) * scale;
-    const top = fit.y + (fit.h - h * scale) / 2 + (f - box.top) * scale;
-    ctx.setTransform(a, b, c, d, left, top);
+    if (busy) sprinkle(ctx, look.extras, t, fit.width, fit.height, false);
+    const body = plain[now.art] || joined(bodies[now.art], true, t);
+    const [a, b, c, d, e, f] = now.pose;
+    ctx.save();
+    if (window) {
+      ctx.beginPath();
+      ctx.rect(fit.x + (window.left - box.left) * sx - margin, 0, (window.right - window.left) * sx + margin * 2, fit.y + (window.bottom - box.top) * sy + margin);
+      ctx.clip();
+    }
+    if (look.shadow) castShadow(ctx);
+    ctx.transform(a, b, c, d, fit.x + (e - box.left) * sx, fit.y + (f - box.top) * sy);
     ctx.drawImage(body, -margin, -margin, body.width / zoom, body.height / zoom);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    return { canvas: ctx.canvas, hold: 1 };
+    ctx.restore();
+    if (busy) sprinkle(ctx, look.extras, t, fit.width, fit.height, true);
+    frames.push({ canvas: ctx.canvas, hold: 1 });
   });
   return { width: fit.width, height: fit.height, frames };
+}
+
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+
+/** One still sticker. */
+export function finishStill(art, options) {
+  const made = assemble(dress([art], options.wear), [{ art: 0, pose: IDENTITY }], options, { still: true });
+  return made.frames[0].canvas;
+}
+
+/** Frames from the file itself. */
+export function finishFrames({ frames, delays }, options, speed) {
+  const order = timing(delays ?? frames.map(() => 1 / 8), speed);
+  const loop = stretch(order.map(art => ({ art, pose: IDENTITY })), floats(options.extras).length);
+  return assemble(dress(frames, options.wear), loop, options);
+}
+
+/** Moves still artwork around. */
+export function finishMove(still, move, options, speed) {
+  const [art] = dress([still], options.wear);
+  const { width: w, height: h } = art;
+  const { seconds, pivot, at, window } = MOVES[move];
+  const ticks = Math.min(MAX_TICKS, Math.max(6, Math.round((seconds / speed) * FPS)));
+  const loop = Array.from({ length: ticks }, (_, i) => ({ art: 0, pose: move === 'hold' ? IDENTITY : matrix(at(i / ticks), pivot, w, h) }));
+  return assemble([art], stretch(loop, floats(options.extras).length), options, {
+    window: window && { left: 0, right: w, top: -h * 0.12, bottom: h },
+  });
 }

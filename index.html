@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- connect-src 'none' means the browser itself blocks this page from sending your files anywhere. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>Peel: PSD to Telegram sticker</title>
-<meta name="description" content="Drop in a Photoshop file and get a Telegram-ready sticker. Free, and your files never leave your device.">
+<title>Peel: turn pictures into stickers</title>
+<meta name="description" content="Turn a picture, GIF or Photoshop file into a sticker or emoji for Telegram, WhatsApp, Discord or Slack. Free, and your files never leave your device.">
 <meta name="theme-color" content="#d3e3f8">
 <link rel="icon" href="img/happy.png">
 <link rel="preload" href="fonts/bagel-fat-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -16,18 +16,18 @@
 
 <header class="bar">
   <h1 class="wordmark">Peel</h1>
-  <button class="button quiet" id="add" hidden>Add PSDs</button>
+  <button class="button quiet" id="add" hidden>Add files</button>
 </header>
 
 <main id="start" class="start">
   <div class="pitch">
-    <p class="headline">Drop a PSD, peel off a Telegram sticker</p>
-    <p class="lede">Peel trims, resizes and outlines your artwork to Telegram’s rules. One file can become a single sticker or a whole pack, still or moving.</p>
+    <p class="headline">Drop a picture, peel off a sticker</p>
+    <p class="lede">Peel trims, outlines and resizes your artwork for Telegram, WhatsApp, Discord or Slack. Make it wiggle, give it a party hat, or turn every Photoshop layer into its own sticker.</p>
     <div class="actions">
-      <button class="button main" id="choose">Choose PSD files</button>
+      <button class="button main" id="choose">Choose files</button>
       <button class="button quiet" id="sample">Try a sample</button>
     </div>
-    <p class="fine">Free. Your files stay on this device.</p>
+    <p class="fine">Opens PSD, PNG, JPG, WebP and GIF. You can paste a picture too.<br>Free. Your files stay on this device.</p>
   </div>
   <div class="sheet" aria-hidden="true">
     <img src="img/happy.png" alt="" width="512" height="512">
@@ -45,14 +45,32 @@
     <button class="button quiet play" id="play" hidden>Pause</button>
     <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
     <p class="placeholder" id="placeholder" role="status"></p>
+    <figure class="chat" id="chat" hidden>
+      <div class="chat-lines" aria-hidden="true">
+        <p class="bubble theirs" id="chat-line">How’s it going?</p>
+        <p class="bubble mine" id="inline-line">Like this <canvas class="mini" data-size="22"></canvas></p>
+        <canvas class="mini" id="mini" data-size="170"></canvas>
+      </div>
+      <figcaption>About real size</figcaption>
+    </figure>
     <div class="notes" id="notes"></div>
   </section>
 
   <nav class="tray" id="tray" aria-label="Your stickers"></nav>
 
   <aside class="controls">
+    <fieldset>
+      <legend><label for="target">Make it for</label></legend>
+      <select id="target">
+        <option value="telegram">Telegram sticker</option>
+        <option value="telegram-emoji">Telegram emoji</option>
+        <option value="whatsapp">WhatsApp sticker</option>
+        <option value="emoji">Discord or Slack emoji</option>
+      </select>
+    </fieldset>
+
     <fieldset id="mode-field">
-      <legend>Make</legend>
+      <legend>Turn the file into</legend>
       <div class="segments wide">
         <label><input type="radio" name="mode" value="whole"><span>One sticker</span></label>
         <label><input type="radio" name="mode" value="split"><span>One per layer</span></label>
@@ -75,16 +93,29 @@
       <select id="motion">
         <option value="">None, keep it still</option>
         <optgroup label="From your file" id="own-frames">
-          <option value="timeline">Play Photoshop’s frames</option>
+          <option value="timeline">Play its own frames</option>
           <option value="flipbook">Flip through the layers</option>
         </optgroup>
-        <optgroup label="Ready-made">
-          <option value="wiggle">Wiggle</option>
+        <option value="hold" id="hold">Only the party bits move</option>
+        <optgroup label="Gentle">
+          <option value="float">Float</option>
           <option value="sway">Sway</option>
-          <option value="bounce">Bounce</option>
           <option value="pulse">Pulse</option>
+          <option value="heartbeat">Heartbeat</option>
+        </optgroup>
+        <optgroup label="Playful">
+          <option value="wiggle">Wiggle</option>
+          <option value="bounce">Bounce</option>
+          <option value="dance">Dance</option>
+          <option value="jelly">Jelly</option>
+          <option value="peekaboo">Peekaboo</option>
+        </optgroup>
+        <optgroup label="Wild">
           <option value="shake">Shake</option>
           <option value="spin">Spin</option>
+          <option value="backflip">Backflip</option>
+          <option value="coin">Coin flip</option>
+          <option value="zoomies">Zoomies</option>
         </optgroup>
       </select>
       <div class="row speed" id="speed-row" hidden>
@@ -95,24 +126,72 @@
       <p class="hint" id="no-motion" hidden>This browser can’t save moving stickers. A current version of Chrome, Edge, Safari or Firefox can.</p>
     </fieldset>
 
+    <fieldset>
+      <legend>Party</legend>
+      <div class="row party-row">
+        <button class="button party" id="party" type="button">Party mode</button>
+        <button class="button quiet" id="party-over" type="button" hidden>Party’s over</button>
+      </div>
+      <div class="chips" role="group" aria-label="Party extras">
+        <label><input type="checkbox" name="extra" value="confetti"><span>Confetti</span></label>
+        <label><input type="checkbox" name="extra" value="hearts"><span>Hearts</span></label>
+        <label><input type="checkbox" name="extra" value="sparkles"><span>Sparkles</span></label>
+        <label><input type="checkbox" name="extra" value="bubbles"><span>Bubbles</span></label>
+        <label><input type="checkbox" name="extra" value="music"><span>Music</span></label>
+        <label><input type="checkbox" name="extra" value="snow"><span>Snow</span></label>
+        <label><input type="checkbox" name="extra" value="rainbow"><span>Rainbow outline</span></label>
+      </div>
+      <div class="row wear">
+        <label for="wear">Wearing</label>
+        <select id="wear">
+          <option value="">Nothing extra</option>
+          <option value="party">Party hat</option>
+          <option value="crown">Crown</option>
+          <option value="santa">Santa hat</option>
+          <option value="cat">Cat ears</option>
+          <option value="bunny">Bunny ears</option>
+          <option value="bow">Bow</option>
+          <option value="flower">Flower</option>
+        </select>
+      </div>
+    </fieldset>
+
     <fieldset class="layers-field">
       <legend id="layers-title">Layers</legend>
       <ul class="layers" id="layers"></ul>
     </fieldset>
 
-    <div class="finish">
+    <div class="save">
       <p class="facts" id="facts" role="status"></p>
       <button class="button main" id="download">Download sticker</button>
+    </div>
+    <div class="finish">
       <button class="button quiet" id="download-all" hidden></button>
       <button class="button quiet" id="share" hidden>Share…</button>
       <details id="how">
-        <summary>Add it to Telegram</summary>
-        <ol>
-          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram and send <kbd id="command">/newpack</kbd>, then a name for your pack.<span id="mixed" hidden> Put moving stickers in a pack of their own, started with <kbd>/newvideo</kbd>.</span></li>
+        <summary id="how-title">Add it to Telegram</summary>
+        <ol data-for="telegram">
+          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram and send <kbd id="command">/newpack</kbd>, then a name for your pack.<span class="mixed" hidden> Put moving stickers in a pack of their own, started with <kbd>/newvideo</kbd>.</span></li>
           <li>Send the downloaded sticker <strong>as a file</strong>, not as a photo.</li>
           <li>Reply with an emoji that matches it. Repeat for each sticker.</li>
           <li>Send <kbd>/publish</kbd> and follow the last two questions to get your link.</li>
         </ol>
+        <ol data-for="telegram-emoji" hidden>
+          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram, send <kbd>/newemojipack</kbd> and pick <strong id="emoji-kind">static</strong>.<span class="mixed" hidden> Put moving emoji in a pack of their own, as video emoji.</span></li>
+          <li>Name your pack, then send the downloaded emoji <strong>as a file</strong>.</li>
+          <li>Reply with a normal emoji that matches it. Repeat for each one.</li>
+          <li>Send <kbd>/publish</kbd> to get your link. Anyone can make a pack, but using it takes Telegram Premium.</li>
+        </ol>
+        <ol data-for="whatsapp" id="whatsapp-still" hidden>
+          <li>Open a chat in <a href="https://web.whatsapp.com" target="_blank" rel="noopener noreferrer">WhatsApp Web</a>, then the emoji button, then stickers.</li>
+          <li>Choose <strong>Create</strong>, pick the downloaded file and send it.</li>
+          <li>To keep it on your phone, tap the sticker there and add it to favourites.</li>
+        </ol>
+        <p class="hint" data-for="whatsapp" id="whatsapp-moving" hidden>WhatsApp only takes moving stickers through a sticker-maker app. Open the downloaded file in one that accepts animated WebP, and add it to a pack with at least two others. A pack is either all still or all moving.</p>
+        <ul class="plain" data-for="emoji" hidden>
+          <li><strong>Discord:</strong> Server Settings, then Emoji, then Upload Emoji. Space for moving emoji comes with Nitro.</li>
+          <li><strong>Slack:</strong> open the smiley menu in the message box, then Add Emoji, then Upload Image.</li>
+        </ul>
       </details>
     </div>
   </aside>
@@ -120,8 +199,8 @@
 
 <div class="messages" id="messages" role="alert"></div>
 <div class="drop" id="drop" aria-hidden="true"><p>Drop to make stickers</p></div>
-<input type="file" id="file" accept=".psd,.psb,image/vnd.adobe.photoshop" multiple hidden>
-<noscript>Peel needs JavaScript to read your PSD in the browser.</noscript>
+<input type="file" id="file" accept=".psd,.psb,image/vnd.adobe.photoshop,image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden>
+<noscript>Peel needs JavaScript to read your files in the browser.</noscript>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
