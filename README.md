@@ -10,9 +10,11 @@ Drop in a picture, get a sticker or emoji for Telegram, WhatsApp, Discord or Sla
 - Spots stray pixels that would get an outline of their own, and cleans them up if you ask
 - Makes moving stickers from animated GIFs and WebPs, from Photoshop's frame animation, from layers used as pages of a flipbook, or by adding one of 14 ready-made movements
 - Throws a party: hats, ears, confetti, hearts, sparkles, bubbles, music, snow and rainbow outlines
-- Shows how large the result will look in a chat
+- Shows how large the result will look in a chat, at the press of a button
+- Remembers your outline, movement and target for next time
 - Saves files that meet each app's rules (table below)
-- Downloads a whole pack as a ZIP
+- Downloads a whole pack as a ZIP, numbered in the order you drag the stickers into
+- Works offline after the first visit, and can be installed like an app
 
 ## What it saves
 
@@ -40,6 +42,8 @@ Then open <http://localhost:8000>. Opening `index.html` directly won't work, bec
 | File | Job |
 | --- | --- |
 | `js/app.js` | The page: files, previews, controls, downloads |
+| `js/order.js`, `js/drag.js` | Changing the order of stickers |
+| `sw.js`, `manifest.webmanifest` | Working offline, and installing |
 | `js/worker.js` | Runs the heavy work off the main thread |
 | `js/artwork.js` | Measures, tidies and crops artwork from any file |
 | `js/document.js` | Opens a PSD, finds its stickers and backgrounds |
@@ -68,7 +72,7 @@ When nothing is hidden, Peel uses the picture Photoshop saved in the file, so it
 - Lab, Duotone and Multichannel files need converting to RGB.
 - Needs a browser from about 2024 or later: Safari 16.4, Chrome 105, Firefox 121. Moving stickers need one that can encode VP9 video, and Peel says so if yours can't.
 
-Run the tests with `npm test`.
+Run the tests with `npm test`. New files must be listed in `sw.js` to work offline; a test checks that.
 
 ## Credits
 

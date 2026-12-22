@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fitSticker, hexToRgb } from '../js/sticker.js';
@@ -17,6 +17,7 @@ import { animate, codeLengths } from '../js/webp.js';
 import { findBackdrop, eraseBackdrop } from '../js/backdrop.js';
 import { steps } from '../js/steps.js';
 import { TARGETS } from '../js/targets.js';
+import { arrange, numbered } from '../js/order.js';
 import { OUTFITS, EXTRAS } from '../js/party.js';
 
 test('one side is always exactly 512 and the other never exceeds it', () => {
@@ -273,4 +274,28 @@ test('every movement and every target in the menus exists', () => {
   assert.deepEqual(values('target').sort(), Object.keys(TARGETS).sort());
   assert.deepEqual(values('wear').sort(), Object.keys(OUTFITS).sort());
   assert.deepEqual([...page.matchAll(/name="extra" value="(\w+)"/g)].map(m => m[1]).sort(), [...EXTRAS].sort());
+});
+
+test('stickers keep the chosen order, and new ones find a sensible place', () => {
+  const put = (items, order) => arrange(items, x => x, order).join(' ');
+  assert.equal(put(['1:0', '1:1', '2:null'], []), '1:0 1:1 2:null');
+  assert.equal(put(['1:0', '1:1', '2:null'], ['2:null', '1:1', '1:0']), '2:null 1:1 1:0');
+  assert.equal(put(['1:0', '1:1', '2:null', '3:null'], ['2:null', '1:1', '1:0']), '2:null 1:1 1:0 3:null'); // a new file goes last
+  assert.equal(put(['1:null', '2:null'], ['2:null', '1:1', '1:0']), '2:null 1:null'); // a file that became one sticker stays put
+});
+
+test('numbered names sort in order', () => {
+  assert.deepEqual(numbered(['b.png', 'a.png']), ['01 b.png', '02 a.png']);
+  const many = numbered(Array(120).fill('x.png'));
+  assert.deepEqual([...many].sort(), many);
+});
+
+test('the offline copy includes every file the page needs', () => {
+  const root = new URL('../', import.meta.url);
+  const listed = [...readFileSync(new URL('sw.js', root), 'utf8').match(/const FILES = \[([^]*?)\];/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  for (const file of listed) assert.ok(existsSync(new URL(file, root)), `${file} is missing`);
+  for (const dir of ['js', 'css', 'img', 'fonts', 'vendor']) {
+    for (const file of readdirSync(new URL(dir, root))) if (/\.(js|css|png|woff2)$/.test(file)) assert.ok(listed.includes(`${dir}/${file}`), `sw.js should list ${dir}/${file}`);
+  }
+  for (const icon of JSON.parse(readFileSync(new URL('manifest.webmanifest', root))).icons) assert.ok(listed.includes(icon.src));
 });

@@ -1,5 +1,7 @@
 import { zip } from './zip.js';
 import { TARGETS } from './targets.js';
+import { arrange, numbered } from './order.js';
+import { makeSortable } from './drag.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -46,7 +48,7 @@ function call(entry, type, payload = {}, transfer = []) {
 
 // ---------- State ----------
 
-const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false, target: 'telegram' };
+const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false, target: 'telegram', movement: '', speed: 0 };
 const options = { ...DEFAULTS };
 try { Object.assign(options, JSON.parse(localStorage.getItem('peel') || '{}')); } catch { /* storage is blocked or damaged */ }
 if (!(options.target in TARGETS)) options.target = DEFAULTS.target;
@@ -58,12 +60,14 @@ let abilities = {}; // which kinds of moving files this browser can write
 let current = null; // latest finished render of the selected sticker
 
 const stickersOf = doc => (doc.mode === 'whole' ? [{ doc, root: null }] : doc.roots.filter(id => doc.visible.split.has(id)).map(root => ({ doc, root })));
-const allStickers = () => docs.flatMap(stickersOf);
+const keyOf = ({ doc, root }) => `${doc.id}:${root}`;
+let order = []; // keys of the stickers, once someone has moved one
+const allStickers = () => arrange(docs.flatMap(stickersOf), keyOf, order);
 const same = (a, b) => !!a && !!b && a.doc === b.doc && a.root === b.root;
 const goal = () => TARGETS[options.target];
 const canMove = () => abilities[goal().moving.as] !== false;
 const request = ({ doc, root }) => {
-  const { target, ...look } = options;
+  const { target, movement, speed, ...look } = options;
   return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { ...look, cutout: doc.cutout, wear: doc.wear, extras: doc.extras } };
 };
 const signature = s => JSON.stringify(request(s));
@@ -128,7 +132,8 @@ async function openFile(file, ready) {
     doc.wear = '';
     doc.extras = [];
     abilities = info.abilities;
-    doc.motion = { kind: info.frames > 1 ? 'timeline' : '', speed: 0 };
+    // Files with frames of their own play those. Others start with the movement chosen last time.
+    doc.motion = info.frames > 1 ? { kind: 'timeline', speed: 0 } : { kind: options.movement, speed: options.speed };
     doc.names = new Map();
     const collect = nodes => nodes.forEach(n => { doc.names.set(n.id, n.name); n.children && collect(n.children); });
     collect(doc.tree);
@@ -159,6 +164,7 @@ function closeDoc(doc) {
 
 function reset() {
   selected = current = null;
+  order = [];
   player.stop();
   $('start').hidden = false;
   $('work').hidden = true;
@@ -201,8 +207,12 @@ function paint(bitmap) {
 /** Typical sizes on a phone, in CSS pixels. Emoji appear large on their own and small in a line of text. */
 const CHAT_SIZE = { telegram: 170, 'telegram-emoji': 96, whatsapp: 140, emoji: 48 };
 
+let realSize = false;
+let shape = null; // size of the picture on show
+
 function setUpChat({ doc }, { width, height }) {
-  $('chat').hidden = false;
+  shape = { width, height };
+  $('chat').hidden = !realSize;
   $('inline-line').hidden = goal().thing !== 'emoji';
   $('chat-line').textContent = doc.extras.length || doc.wear ? 'Are we celebrating?' : 'How’s it going?';
   $('mini').dataset.size = CHAT_SIZE[options.target];
@@ -215,6 +225,14 @@ function setUpChat({ doc }, { width, height }) {
     mini.height = Math.max(1, Math.round(height * scale * dense));
   }
 }
+
+$('real-size').addEventListener('click', () => {
+  realSize = !realSize;
+  $('real-size').setAttribute('aria-pressed', realSize);
+  if ($('preview').hidden) return;
+  setUpChat(selected, shape);
+  minis.forEach(mini => { if (mini.offsetParent) paintSmall(mini, $('preview')); });
+});
 
 // ---------- Playing moving stickers ----------
 
@@ -400,13 +418,36 @@ function drawNotes({ doc }, { opaque, notes, small, specks, backdrop }) {
 let thumbs = [];
 let thumbsRunning = false;
 
+const sortable = makeSortable($('tray'), nodes => {
+  order = nodes.map(node => keyOf(thumbs.find(t => t.node === node).sticker));
+  drawTray();
+});
+
+/** Shift with an arrow key does what dragging does. */
+function moveByKey(e, sticker) {
+  const step = e.shiftKey && { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const keys = allStickers().map(keyOf);
+  const from = keys.indexOf(keyOf(sticker));
+  const to = from + step;
+  if (to < 0 || to >= keys.length) return;
+  [keys[from], keys[to]] = [keys[to], keys[from]];
+  order = keys;
+  drawTray();
+  thumbs[to].node.firstElementChild.focus();
+  $('moved').textContent = `${fileName(sticker, '').slice(0, -1)} is now ${to + 1} of ${keys.length}`;
+}
+
 function drawTray() {
-  const old = new Map(thumbs.map(t => [`${t.sticker.doc.id}:${t.sticker.root}`, t]));
+  sortable.cancel();
+  const old = new Map(thumbs.map(t => [keyOf(t.sticker), t]));
   thumbs = allStickers().map(sticker => {
-    const kept = old.get(`${sticker.doc.id}:${sticker.root}`);
+    const kept = old.get(keyOf(sticker));
     const canvas = kept?.canvas ?? el('canvas', { width: 1, height: 1 });
     const label = fileName(sticker, '').slice(0, -1);
-    const pick = el('button', { type: 'button', title: label, ariaLabel: label, onclick: () => select(sticker) }, canvas);
+    const pick = el('button', { type: 'button', title: `${label}. Drag to change the order.`, ariaLabel: label, onclick: () => select(sticker), onkeydown: e => moveByKey(e, sticker) }, canvas);
+    pick.setAttribute('aria-keyshortcuts', 'Shift+ArrowLeft Shift+ArrowRight');
     if (same(sticker, selected)) pick.setAttribute('aria-current', 'true');
     const remove = el('button', { type: 'button', className: 'remove', textContent: '×', ariaLabel: `Remove ${label}`, onclick: () => removeSticker(sticker) });
     return { sticker, canvas, key: kept?.key, node: el('div', { className: 'thumb' }, pick, remove) };
@@ -592,9 +633,11 @@ function toggle(doc, id, on) {
   render();
 }
 
+const remember = () => { try { localStorage.setItem('peel', JSON.stringify(options)); } catch { /* not essential */ } };
+
 function optionsChanged() {
   $('outline-value').textContent = options.outline ? `${options.outline} px` : 'Off';
-  try { localStorage.setItem('peel', JSON.stringify(options)); } catch { /* not essential */ }
+  remember();
   if (selected) render();
 }
 
@@ -614,8 +657,17 @@ $('clean').checked = options.clean;
 $('clean').addEventListener('change', e => { options.clean = e.target.checked; optionsChanged(); });
 optionsChanged();
 
-$('motion').addEventListener('change', e => { selected.doc.motion.kind = e.target.value; drawMotion(); drawSteps(); render(); });
-$('speed').addEventListener('input', e => { selected.doc.motion.speed = +e.target.value; drawMotion(); render(); });
+/** Keeps the movement for the next file and the next visit. Ones that need the file's own frames or party extras don't carry over. */
+function rememberMotion() {
+  const { kind, speed } = selected.doc.motion;
+  if (['timeline', 'flipbook', 'hold'].includes(kind)) return;
+  Object.assign(options, { movement: kind, speed });
+  remember();
+}
+if (![...$('motion').options].some(o => o.value === options.movement)) options.movement = '';
+
+$('motion').addEventListener('change', e => { selected.doc.motion.kind = e.target.value; rememberMotion(); drawMotion(); drawSteps(); render(); });
+$('speed').addEventListener('input', e => { selected.doc.motion.speed = +e.target.value; rememberMotion(); drawMotion(); render(); });
 
 document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', () => {
   const { doc } = selected;
@@ -646,8 +698,6 @@ $('download').addEventListener('click', () => busy($('download'), async () => {
 }));
 
 $('download-all').addEventListener('click', () => busy($('download-all'), async () => {
-  const used = new Set();
-  const files = [];
   const list = allStickers();
   const label = $('download-all').textContent;
   let done = 0;
@@ -662,14 +712,9 @@ $('download-all').addEventListener('click', () => busy($('download-all'), async 
     if (list.some(motionOf)) for (const sticker of list) made.push(await work(sticker));
     else made = await Promise.all(list.map(work));
   } finally { $('download-all').textContent = label; }
-  for (const file of made) {
-    if (!file) continue;
-    const [, stem, ext] = file.name.match(/^(.*)(\.\w+)$/);
-    let name = file.name;
-    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${stem} ${n}${ext}`;
-    used.add(name.toLowerCase());
-    files.push({ name, bytes: new Uint8Array(await file.arrayBuffer()) });
-  }
+  made = made.filter(Boolean);
+  const names = numbered(made.map(file => file.name));
+  const files = await Promise.all(made.map(async (file, i) => ({ name: names[i], bytes: new Uint8Array(await file.arrayBuffer()) })));
   save(zip(files), docs.length === 1 ? fileName({ doc: docs[0], root: null }, 'zip') : 'stickers.zip');
 }));
 
@@ -711,3 +756,10 @@ addEventListener('paste', e => {
   // Copied pictures all arrive with the same made-up name.
   openFiles(files.map(f => (/^image\.\w+$/.test(f.name) ? new File([f], f.name.replace('image', 'Pasted picture'), { type: f.type }) : f)));
 });
+
+// ---------- Working offline ----------
+
+navigator.serviceWorker?.register('sw.js').then(async () => {
+  const { active } = await navigator.serviceWorker.ready;
+  active.postMessage('refresh');
+}).catch(() => {}); // private windows may not allow it, and everything else still works

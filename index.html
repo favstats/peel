@@ -4,11 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- connect-src 'none' means the browser itself blocks this page from sending your files anywhere. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src 'none'; manifest-src 'self'; form-action 'none'; base-uri 'none'">
 <title>Peel: turn pictures into stickers</title>
 <meta name="description" content="Turn a picture, GIF or Photoshop file into a sticker or emoji for Telegram, WhatsApp, Discord or Slack. Free, and your files never leave your device.">
 <meta name="theme-color" content="#d3e3f8">
-<link rel="icon" href="img/happy.png">
+<link rel="icon" href="img/icon-192.png">
+<link rel="apple-touch-icon" href="img/icon-apple.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="preload" href="fonts/bagel-fat-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -27,7 +29,7 @@
       <button class="button main" id="choose">Choose files</button>
       <button class="button quiet" id="sample">Try a sample</button>
     </div>
-    <p class="fine">Opens PSD, PNG, JPG, WebP and GIF. You can paste a picture too.<br>Free. Your files stay on this device.</p>
+    <p class="fine">Opens PSD, PNG, JPG, WebP and GIF. You can paste a picture too.<br>Free. Your files stay on this device, and Peel works offline once you’ve opened it.</p>
   </div>
   <div class="sheet" aria-hidden="true">
     <img src="img/happy.png" alt="" width="512" height="512">
@@ -38,11 +40,14 @@
 
 <main id="work" class="work" hidden>
   <section class="stage" id="stage" data-chat="light" aria-label="Preview">
-    <div class="segments chat-switch" role="radiogroup" aria-label="Preview background">
-      <label><input type="radio" name="chat" value="light" checked><span>Light chat</span></label>
-      <label><input type="radio" name="chat" value="dark"><span>Dark chat</span></label>
+    <div class="stage-bar">
+      <div class="segments" role="radiogroup" aria-label="Preview background">
+        <label><input type="radio" name="chat" value="light" checked><span>Light<span class="wide-only"> chat</span></span></label>
+        <label><input type="radio" name="chat" value="dark"><span>Dark<span class="wide-only"> chat</span></span></label>
+      </div>
+      <button class="button quiet" id="real-size" type="button" aria-pressed="false" aria-controls="chat">Real size</button>
+      <button class="button quiet" id="play" type="button" hidden>Pause</button>
     </div>
-    <button class="button quiet play" id="play" hidden>Pause</button>
     <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
     <p class="placeholder" id="placeholder" role="status"></p>
     <figure class="chat" id="chat" hidden>
@@ -51,12 +56,13 @@
         <p class="bubble mine" id="inline-line">Like this <canvas class="mini" data-size="22"></canvas></p>
         <canvas class="mini" id="mini" data-size="170"></canvas>
       </div>
-      <figcaption>About real size</figcaption>
+      <figcaption>About the size in a chat</figcaption>
     </figure>
     <div class="notes" id="notes"></div>
   </section>
 
   <nav class="tray" id="tray" aria-label="Your stickers"></nav>
+  <p class="unseen" id="moved" role="status"></p>
 
   <aside class="controls">
     <fieldset>
