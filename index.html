@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- connect-src 'none' means the browser itself blocks this page from sending your files anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Peel: PSD to Telegram sticker</title>
+<meta name="description" content="Drop in a Photoshop file and get a Telegram-ready sticker. Free, and your files never leave your device.">
+<meta name="theme-color" content="#d3e3f8">
+<link rel="icon" href="img/happy.png">
+<link rel="preload" href="fonts/bagel-fat-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<header class="bar">
+  <h1 class="wordmark">Peel</h1>
+  <button class="button quiet" id="add" hidden>Add PSDs</button>
+</header>
+
+<main id="start" class="start">
+  <div class="pitch">
+    <p class="headline">Drop a PSD, peel off a Telegram sticker</p>
+    <p class="lede">Peel trims, resizes and outlines your artwork to Telegram’s rules. One file can become a single sticker or a whole pack.</p>
+    <div class="actions">
+      <button class="button main" id="choose">Choose PSD files</button>
+      <button class="button quiet" id="sample">Try a sample</button>
+    </div>
+    <p class="fine">Free. Your files stay on this device.</p>
+  </div>
+  <div class="sheet" aria-hidden="true">
+    <img src="img/happy.png" alt="" width="512" height="512">
+    <img src="img/wink.png" alt="" width="512" height="512">
+    <img src="img/shocked.png" alt="" width="512" height="512">
+  </div>
+</main>
+
+<main id="work" class="work" hidden>
+  <section class="stage" id="stage" data-chat="light" aria-label="Preview">
+    <div class="segments chat-switch" role="radiogroup" aria-label="Preview background">
+      <label><input type="radio" name="chat" value="light" checked><span>Light chat</span></label>
+      <label><input type="radio" name="chat" value="dark"><span>Dark chat</span></label>
+    </div>
+    <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
+    <p class="placeholder" id="placeholder" role="status"></p>
+    <div class="notes" id="notes"></div>
+  </section>
+
+  <nav class="tray" id="tray" aria-label="Your stickers"></nav>
+
+  <aside class="controls">
+    <fieldset id="mode-field">
+      <legend>Make</legend>
+      <div class="segments wide">
+        <label><input type="radio" name="mode" value="whole"><span>One sticker</span></label>
+        <label><input type="radio" name="mode" value="split"><span>One per layer</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Outline</legend>
+      <div class="row">
+        <input type="range" id="outline" min="0" max="24" step="1" aria-label="Outline thickness">
+        <output id="outline-value" for="outline"></output>
+        <input type="color" id="outline-color" aria-label="Outline colour">
+      </div>
+      <label class="check"><input type="checkbox" id="shadow"> <span>Soft shadow</span></label>
+    </fieldset>
+
+    <fieldset class="layers-field">
+      <legend id="layers-title">Layers</legend>
+      <ul class="layers" id="layers"></ul>
+    </fieldset>
+
+    <div class="finish">
+      <p class="facts" id="facts" role="status"></p>
+      <button class="button main" id="download">Download sticker</button>
+      <button class="button quiet" id="download-all" hidden></button>
+      <button class="button quiet" id="share" hidden>Share…</button>
+      <details id="how">
+        <summary>Add it to Telegram</summary>
+        <ol>
+          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram and send <kbd>/newpack</kbd>, then a name for your pack.</li>
+          <li>Send the downloaded sticker <strong>as a file</strong>, not as a photo.</li>
+          <li>Reply with an emoji that matches it. Repeat for each sticker.</li>
+          <li>Send <kbd>/publish</kbd> and follow the last two questions to get your link.</li>
+        </ol>
+      </details>
+    </div>
+  </aside>
+</main>
+
+<div class="messages" id="messages" role="alert"></div>
+<div class="drop" id="drop" aria-hidden="true"><p>Drop to make stickers</p></div>
+<input type="file" id="file" accept=".psd,.psb,image/vnd.adobe.photoshop" multiple hidden>
+<noscript>Peel needs JavaScript to read your PSD in the browser.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
