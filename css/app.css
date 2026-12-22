@@ -161,6 +161,7 @@ body {
 .thumb:hover .remove, .thumb:focus-within .remove { opacity: 1; }
 @media (hover: none) { .thumb .remove { opacity: 1; } }
 
+.controls[inert] { opacity: 0.6; }
 .controls { grid-area: controls; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 1.25rem 1.25rem 0; border-radius: 1.25rem; background: var(--paper); }
 fieldset { border: 0; margin: 0 0 1.25rem; padding: 0; min-width: 0; }
 legend { padding: 0; margin-bottom: 0.45rem; font-weight: 700; }

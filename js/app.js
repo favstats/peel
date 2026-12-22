@@ -113,6 +113,7 @@ async function openFiles(files) {
   $('start').hidden = true;
   $('work').hidden = false;
   $('add').hidden = false;
+  $('controls').inert = !selected; // nothing to change until the first file is ready
   if (!selected) showPlaceholder(list.length > 1 ? `Opening ${list.length} files…` : `Opening ${list[0].name}…`);
   // Show the first new file that's ready, unless the person has already picked something else.
   const before = selected;
@@ -536,6 +537,7 @@ async function refreshThumbs() {
 function select(sticker) {
   const changedDoc = selected?.doc !== sticker.doc;
   selected = sticker;
+  $('controls').inert = false;
   drawTray();
   drawLayers(changedDoc);
   drawLook();
