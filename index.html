@@ -22,7 +22,7 @@
 <main id="start" class="start">
   <div class="pitch">
     <p class="headline">Drop a PSD, peel off a Telegram sticker</p>
-    <p class="lede">Peel trims, resizes and outlines your artwork to Telegram’s rules. One file can become a single sticker or a whole pack.</p>
+    <p class="lede">Peel trims, resizes and outlines your artwork to Telegram’s rules. One file can become a single sticker or a whole pack, still or moving.</p>
     <div class="actions">
       <button class="button main" id="choose">Choose PSD files</button>
       <button class="button quiet" id="sample">Try a sample</button>
@@ -42,6 +42,7 @@
       <label><input type="radio" name="chat" value="light" checked><span>Light chat</span></label>
       <label><input type="radio" name="chat" value="dark"><span>Dark chat</span></label>
     </div>
+    <button class="button quiet play" id="play" hidden>Pause</button>
     <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
     <p class="placeholder" id="placeholder" role="status"></p>
     <div class="notes" id="notes"></div>
@@ -66,6 +67,32 @@
         <input type="color" id="outline-color" aria-label="Outline colour">
       </div>
       <label class="check"><input type="checkbox" id="shadow"> <span>Soft shadow</span></label>
+      <label class="check"><input type="checkbox" id="clean"> <span>Clean up stray specks</span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend><label for="motion">Movement</label></legend>
+      <select id="motion">
+        <option value="">None, keep it still</option>
+        <optgroup label="From your file" id="own-frames">
+          <option value="timeline">Play Photoshop’s frames</option>
+          <option value="flipbook">Flip through the layers</option>
+        </optgroup>
+        <optgroup label="Ready-made">
+          <option value="wiggle">Wiggle</option>
+          <option value="sway">Sway</option>
+          <option value="bounce">Bounce</option>
+          <option value="pulse">Pulse</option>
+          <option value="shake">Shake</option>
+          <option value="spin">Spin</option>
+        </optgroup>
+      </select>
+      <div class="row speed" id="speed-row" hidden>
+        <label for="speed">Speed</label>
+        <input type="range" id="speed" min="-4" max="4" step="1">
+        <output id="speed-value" for="speed"></output>
+      </div>
+      <p class="hint" id="no-motion" hidden>This browser can’t save moving stickers. A current version of Chrome, Edge, Safari or Firefox can.</p>
     </fieldset>
 
     <fieldset class="layers-field">
@@ -81,7 +108,7 @@
       <details id="how">
         <summary>Add it to Telegram</summary>
         <ol>
-          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram and send <kbd>/newpack</kbd>, then a name for your pack.</li>
+          <li>Open <a href="https://t.me/stickers" target="_blank" rel="noopener noreferrer">@Stickers</a> in Telegram and send <kbd id="command">/newpack</kbd>, then a name for your pack.<span id="mixed" hidden> Put moving stickers in a pack of their own, started with <kbd>/newvideo</kbd>.</span></li>
           <li>Send the downloaded sticker <strong>as a file</strong>, not as a photo.</li>
           <li>Reply with an emoji that matches it. Repeat for each sticker.</li>
           <li>Send <kbd>/publish</kbd> and follow the last two questions to get your link.</li>

@@ -1,13 +1,13 @@
 // Turns finished artwork into something Telegram accepts:
 // transparent, longest side exactly 512 px, no more than 512 KB.
-import { makeCanvas, halve, distanceField, coverageCanvas } from './raster.js';
+import { makeCanvas, halve, alphaOf, distanceField, coverageCanvas } from './raster.js';
 
 export const SIDE = 512;
 export const MAX_BYTES = 512 * 1024;
 const SHADOW = { blur: 10, dy: 3, alpha: 0.38, side: 8, top: 5, bottom: 12 };
 
 /** Where the artwork goes on the sticker, leaving room for the outline and shadow. */
-export function fitSticker(w, h, { outline = 0, shadow = false } = {}) {
+export function fitSticker(w, h, { outline = 0, shadow = false, even = false } = {}) {
   const edge = outline > 0 ? outline + 1 : 0;
   const left = edge + (shadow ? SHADOW.side : 0);
   const top = edge + (shadow ? SHADOW.top : 0);
@@ -17,8 +17,10 @@ export function fitSticker(w, h, { outline = 0, shadow = false } = {}) {
   const scaleX = (SIDE - padX) / w;
   const scaleY = (SIDE - padY) / h;
   const scale = Math.min(scaleX, scaleY);
-  const width = scaleX <= scaleY ? SIDE : Math.min(SIDE, Math.max(1, Math.round(w * scale + padX)));
-  const height = scaleX <= scaleY ? Math.min(SIDE, Math.max(1, Math.round(h * scale + padY))) : SIDE;
+  const step = even ? 2 : 1; // video needs even sizes
+  const other = v => Math.min(SIDE, Math.max(step, Math.round(v / step) * step));
+  const width = scaleX <= scaleY ? SIDE : other(w * scale + padX);
+  const height = scaleX <= scaleY ? other(h * scale + padY) : SIDE;
   return { width, height, scale, x: left, y: top, w: width - padX || 1, h: height - padY || 1 };
 }
 
@@ -27,38 +29,47 @@ export function hexToRgb(hex) {
   return [n >> 16, (n >> 8) & 255, n & 255];
 }
 
-export function finishSticker(art, options) {
-  const fit = fitSticker(art.width, art.height, options);
+/**
+ * Artwork with its outline behind it.
+ * @param box   where the artwork goes: { width, height, x, y, w, h }
+ * @param zoom  how much larger than that to draw it all
+ * @param fine  trace the outline at double size, which keeps curves smoothest
+ */
+export function withOutline(art, box, { outline, outlineColor }, zoom = 1, fine = true) {
   // Halve first so the last resize is always less than 2x, which every browser does well.
-  const halvings = Math.max(0, Math.floor(Math.log2(1 / fit.scale)));
+  const halvings = Math.max(0, Math.floor(Math.log2(art.width / (box.w * zoom))));
   const source = halve(art, halvings);
-  const place = (zoom, readback) => {
-    const ctx = makeCanvas(fit.width * zoom, fit.height * zoom, readback);
-    ctx.drawImage(source, 0, 0, art.width / 2 ** halvings, art.height / 2 ** halvings, fit.x * zoom, fit.y * zoom, fit.w * zoom, fit.h * zoom);
+  const place = (z, readback) => {
+    const ctx = makeCanvas(box.width * z, box.height * z, readback);
+    ctx.drawImage(source, 0, 0, art.width / 2 ** halvings, art.height / 2 ** halvings, box.x * z, box.y * z, box.w * z, box.h * z);
     return ctx;
   };
+  const body = place(zoom, false).canvas;
+  if (!outline) return body;
+  const z = fine ? zoom * 2 : zoom;
+  const w = Math.ceil(box.width * z);
+  const h = Math.ceil(box.height * z);
+  const { data } = place(z, true).getImageData(0, 0, w, h);
+  const distance = distanceField(alphaOf(data), w, h, { faintest: 0.1 });
+  const reach = outline * z + 0.5;
+  const joined = makeCanvas(body.width, body.height);
+  joined.drawImage(coverageCanvas(w, h, hexToRgb(outlineColor), i => reach - distance[i]), 0, 0, body.width, body.height);
+  joined.drawImage(body, 0, 0);
+  return joined.canvas;
+}
 
+/** Everything drawn on this context from now on casts the sticker's soft shadow. */
+export function castShadow(ctx) {
+  ctx.shadowColor = `rgba(0,0,0,${SHADOW.alpha})`;
+  ctx.shadowBlur = SHADOW.blur;
+  ctx.shadowOffsetY = SHADOW.dy;
+}
+
+export function finishSticker(art, options) {
+  const fit = fitSticker(art.width, art.height, options);
   const out = makeCanvas(fit.width, fit.height, true);
-  let body = place(1, false).canvas;
-  if (options.outline > 0) {
-    // Traced at double size and shrunk, which keeps curves smooth.
-    const w = fit.width * 2;
-    const h = fit.height * 2;
-    const { data } = place(2, true).getImageData(0, 0, w, h);
-    const distance = distanceField(data, w, h);
-    const reach = options.outline * 2 + 0.5;
-    const backing = coverageCanvas(w, h, hexToRgb(options.outlineColor), i => reach - distance[i]);
-    const joined = makeCanvas(fit.width, fit.height);
-    joined.drawImage(backing, 0, 0, fit.width, fit.height);
-    joined.drawImage(body, 0, 0);
-    body = joined.canvas;
-  }
-  if (options.shadow) {
-    out.shadowColor = `rgba(0,0,0,${SHADOW.alpha})`;
-    out.shadowBlur = SHADOW.blur;
-    out.shadowOffsetY = SHADOW.dy;
-  }
-  out.drawImage(body, 0, 0);
+  if (options.shadow) castShadow(out);
+  out.drawImage(withOutline(art, fit, options), 0, 0);
   return { canvas: out.canvas, scale: fit.scale };
 }
 

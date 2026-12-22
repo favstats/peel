@@ -45,13 +45,14 @@ function call(entry, type, payload = {}, transfer = []) {
 
 // ---------- State ----------
 
-const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true };
+const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false };
 const options = { ...DEFAULTS };
 try { Object.assign(options, JSON.parse(localStorage.getItem('peel') || '{}')); } catch { /* storage is blocked or damaged */ }
 
 const docs = [];
 let nextDoc = 1;
 let selected = null; // { doc, root }
+let canMove = true; // whether this browser can encode video
 let current = null; // latest finished render of the selected sticker
 
 const stickersOf = doc => (doc.mode === 'whole' ? [{ doc, root: null }] : doc.roots.filter(id => doc.visible.split.has(id)).map(root => ({ doc, root })));
@@ -59,6 +60,15 @@ const allStickers = () => docs.flatMap(stickersOf);
 const same = (a, b) => !!a && !!b && a.doc === b.doc && a.root === b.root;
 const request = ({ doc, root }) => ({ doc: doc.id, root, visible: [...doc.visible[doc.mode]], options: { ...options } });
 const signature = s => JSON.stringify(request(s));
+
+/** How a sticker moves, or null. "From your file" choices only count where the file has frames for them. */
+function motionOf({ doc, root }) {
+  const { kind, speed } = doc.motion;
+  if (!kind || (kind === 'timeline' && doc.frames < 2) || (kind === 'flipbook' && !(doc.flipbooks[root] > 1))) return null;
+  return { kind, speed };
+}
+const fullRequest = s => ({ ...request(s), motion: motionOf(s) });
+const fullSignature = s => JSON.stringify(fullRequest(s));
 
 function fileName({ doc, root }, ext) {
   const base = doc.name.replace(/\.ps[db]$/i, '');
@@ -104,6 +114,10 @@ async function openFile(file, ready) {
     doc.mode = info.mode;
     doc.visible = { whole: new Set(info.visible.whole), split: new Set(info.visible.split) };
     doc.hiddenBackgrounds = info.hiddenBackgrounds;
+    doc.frames = info.frames;
+    doc.flipbooks = info.flipbooks ?? {};
+    canMove = info.canMove;
+    doc.motion = { kind: canMove && info.frames > 1 ? 'timeline' : '', speed: 0 };
     doc.names = new Map();
     const collect = nodes => nodes.forEach(n => { doc.names.set(n.id, n.name); n.children && collect(n.children); });
     collect(doc.tree);
@@ -134,10 +148,73 @@ function closeDoc(doc) {
 
 function reset() {
   selected = current = null;
+  player.stop();
   $('start').hidden = false;
   $('work').hidden = true;
   $('add').hidden = true;
 }
+
+// ---------- Playing moving stickers ----------
+
+const player = {
+  frames: [],
+  ticks: 0,
+  fps: 30,
+  position: 0,
+  paused: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  request: 0,
+  start({ frames, fps }) {
+    const { paused } = this;
+    this.stop();
+    this.paused = paused;
+    this.frames = frames;
+    this.fps = fps;
+    this.ticks = frames.reduce((n, f) => n + f.hold, 0);
+    this.position %= this.ticks;
+    this.shown = null;
+    this.draw();
+    $('play').hidden = false;
+    this.label();
+    this.run();
+  },
+  stop() {
+    cancelAnimationFrame(this.request);
+    this.frames.forEach(f => f.bitmap.close());
+    this.frames = [];
+    $('play').hidden = true;
+  },
+  toggle() {
+    this.paused = !this.paused;
+    this.label();
+    this.run();
+  },
+  label() { $('play').textContent = this.paused ? 'Play' : 'Pause'; },
+  run() {
+    cancelAnimationFrame(this.request);
+    let before = null;
+    const step = now => {
+      if (this.paused || !this.frames.length) return;
+      if (before !== null) this.position = (this.position + ((now - before) * this.fps) / 1000) % this.ticks;
+      before = now;
+      this.draw();
+      this.request = requestAnimationFrame(step);
+    };
+    this.request = requestAnimationFrame(step);
+  },
+  draw() {
+    let left = this.position;
+    const frame = this.frames.find(f => (left -= f.hold) < 0) ?? this.frames[this.frames.length - 1];
+    if (frame === this.shown) return;
+    this.shown = frame;
+    const canvas = $('preview');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(frame.bitmap, 0, 0);
+  },
+};
+$('play').addEventListener('click', () => player.toggle());
+
+const discard = result => { result?.bitmap?.close(); result?.frames?.forEach(f => f.bitmap.close()); };
 
 // ---------- Rendering ----------
 // Only the newest request matters. While one is running, later changes collapse into a single follow-up.
@@ -154,13 +231,16 @@ async function render() {
     stale = false;
     if (!selected) break;
     const sticker = selected;
-    const key = signature(sticker);
+    const key = fullSignature(sticker);
+    const waitingNote = setTimeout(() => { $('facts').textContent = 'Drawing…'; }, 500);
     try {
-      const result = await call(sticker.doc.entry, 'render', request(sticker));
-      if (!same(sticker, selected)) { result?.bitmap.close(); stale = !!selected; continue; }
+      const result = await call(sticker.doc.entry, 'render', fullRequest(sticker));
+      clearTimeout(waitingNote);
+      if (!same(sticker, selected)) { discard(result); stale = !!selected; continue; }
       if (result) show(sticker, key, result);
       else { current = null; showPlaceholder('Nothing to show yet. Turn on a layer to make a sticker.'); }
     } catch (error) {
+      clearTimeout(waitingNote);
       if (same(sticker, selected)) { current = null; showPlaceholder(`This sticker couldn’t be drawn. ${friendly(error)}`); }
     }
   } while (stale);
@@ -172,9 +252,13 @@ function show(sticker, key, result) {
   const canvas = $('preview');
   canvas.width = result.width;
   canvas.height = result.height;
-  canvas.getContext('2d').drawImage(result.bitmap, 0, 0);
-  paintThumb(sticker, key, result.bitmap);
-  result.bitmap.close();
+  if (result.frames) player.start(result);
+  else {
+    player.stop();
+    canvas.getContext('2d').drawImage(result.bitmap, 0, 0);
+    paintThumb(sticker, signature(sticker), result.bitmap);
+    result.bitmap.close();
+  }
   canvas.hidden = false;
   $('placeholder').textContent = '';
   const identity = `${sticker.doc.id}:${sticker.root}`;
@@ -186,11 +270,13 @@ function show(sticker, key, result) {
   }
   current = { sticker, key, file: null };
   drawNotes(sticker, result);
-  $('facts').textContent = `${result.width} × ${result.height} px`;
+  $('facts').textContent = `${describe(result)}. ${result.frames ? 'Making the video…' : ''}`;
   $('download').disabled = false;
   clearTimeout(encodeTimer);
-  encodeTimer = setTimeout(() => prepare(current, result), 250);
+  encodeTimer = setTimeout(() => prepare(current, result), result.frames ? 600 : 250);
 }
+
+const describe = ({ width, height, seconds }) => `${width} × ${height} px${seconds ? `, ${seconds.toFixed(1)} s` : ''}`;
 
 /** Encode in the background once things settle, so the size is known and downloading is instant. */
 async function prepare(item, result) {
@@ -198,18 +284,19 @@ async function prepare(item, result) {
     const file = await encode(item.sticker);
     if (current !== item) return;
     item.file = file;
-    $('facts').textContent = `${result.width} × ${result.height} px, ${Math.max(1, Math.round(file.size / 1024))} KB. Fits Telegram’s rules.`;
+    $('facts').textContent = `${describe(result)}, ${Math.max(1, Math.round(file.size / 1024))} KB. Fits Telegram’s rules.`;
   } catch (error) {
     if (current === item) $('facts').textContent = error.message;
   }
 }
 
 async function encode(sticker) {
-  const result = await call(sticker.doc.entry, 'render', { ...request(sticker), encode: true });
+  const result = await call(sticker.doc.entry, 'render', { ...fullRequest(sticker), encode: true });
   return result && new File([result.blob], fileName(sticker, result.ext), { type: result.blob.type });
 }
 
 function showPlaceholder(text) {
+  player.stop();
   $('preview').hidden = true;
   $('placeholder').textContent = text;
   $('facts').textContent = '';
@@ -219,12 +306,18 @@ function showPlaceholder(text) {
   shownKey = null;
 }
 
-function drawNotes({ doc }, { opaque, notes, small }) {
+function drawNotes({ doc }, { opaque, notes, small, specks }) {
   const out = [];
   if (doc.mode === 'whole' && doc.hiddenBackgrounds.length && !doc.noticed) {
     const names = doc.hiddenBackgrounds.map(n => `“${n}”`).join(' and ');
     const note = el('p', { className: 'note' }, `Peel hid ${names} so your sticker is see-through around the edges.`);
     note.append(el('button', { type: 'button', textContent: 'Got it', onclick: () => { doc.noticed = true; note.remove(); } }));
+    out.push(note);
+  }
+  if (specks) {
+    const count = specks === 1 ? '1 stray speck' : `${specks} stray specks`;
+    const note = el('p', { className: 'note' }, options.clean ? `Removed ${count}.` : `Found ${count}, maybe from an accidental tap.`);
+    note.append(el('button', { type: 'button', textContent: options.clean ? 'Put back' : 'Clean up', onclick: () => $('clean').click() }));
     out.push(note);
   }
   if (opaque) out.push(el('p', { className: 'note' }, 'This artwork has no see-through areas, so the sticker will be a rectangle. Hide the background layer, or erase it in Photoshop.'));
@@ -254,7 +347,15 @@ function drawTray() {
   $('tray').scrollLeft = scroll;
   $('download-all').hidden = thumbs.length < 2;
   $('download-all').textContent = `Download all ${thumbs.length} as a ZIP`;
+  drawSteps();
   refreshThumbs();
+}
+
+/** Telegram starts still and moving packs with different commands. */
+function drawSteps() {
+  const moving = allStickers().map(s => !!motionOf(s));
+  $('command').textContent = moving.length && moving.every(Boolean) ? '/newvideo' : '/newpack';
+  $('mixed').hidden = !(moving.includes(true) && moving.includes(false));
 }
 
 function removeSticker({ doc, root }) {
@@ -301,7 +402,24 @@ function select(sticker) {
   selected = sticker;
   drawTray();
   drawLayers(changedDoc);
+  drawMotion();
   render();
+}
+
+function drawMotion() {
+  const { doc, root } = selected;
+  const choices = $('motion').options;
+  const has = { timeline: doc.frames > 1, flipbook: doc.flipbooks[root] > 1 };
+  for (const o of choices) if (o.value in has) o.hidden = o.disabled = !has[o.value];
+  $('own-frames').hidden = !has.timeline && !has.flipbook;
+  const motion = motionOf(selected);
+  $('motion').value = motion?.kind ?? '';
+  $('motion').disabled = !canMove;
+  $('no-motion').hidden = canMove;
+  $('speed-row').hidden = !motion;
+  $('speed').value = doc.motion.speed;
+  const factor = 2 ** (doc.motion.speed / 2);
+  $('speed-value').textContent = `${factor.toFixed(factor < 1 ? 2 : 1).replace(/\.?0+$/, '')}×`;
 }
 
 function drawLayers() {
@@ -350,7 +468,12 @@ $('shadow').checked = options.shadow;
 $('outline').addEventListener('input', e => { options.outline = +e.target.value; optionsChanged(); });
 $('outline-color').addEventListener('input', e => { options.outlineColor = e.target.value; optionsChanged(); });
 $('shadow').addEventListener('change', e => { options.shadow = e.target.checked; optionsChanged(); });
+$('clean').checked = options.clean;
+$('clean').addEventListener('change', e => { options.clean = e.target.checked; optionsChanged(); });
 optionsChanged();
+
+$('motion').addEventListener('change', e => { selected.doc.motion.kind = e.target.value; drawMotion(); drawSteps(); render(); });
+$('speed').addEventListener('input', e => { selected.doc.motion.speed = +e.target.value; drawMotion(); render(); });
 
 document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', () => {
   const { doc } = selected;
@@ -368,7 +491,7 @@ function save(blob, name) {
   $('how').open = true;
 }
 
-const currentFile = async () => (current?.file && current.key === signature(selected) ? current.file : encode(selected));
+const currentFile = async () => (current?.file && current.key === fullSignature(selected) ? current.file : encode(selected));
 
 async function busy(button, work) {
   button.disabled = true;
@@ -383,7 +506,21 @@ $('download').addEventListener('click', () => busy($('download'), async () => {
 $('download-all').addEventListener('click', () => busy($('download-all'), async () => {
   const used = new Set();
   const files = [];
-  for (const file of await Promise.all(allStickers().map(encode))) {
+  const list = allStickers();
+  const label = $('download-all').textContent;
+  let done = 0;
+  const work = async sticker => {
+    const file = await encode(sticker);
+    $('download-all').textContent = `Preparing ${++done} of ${list.length}…`;
+    return file;
+  };
+  let made = [];
+  try {
+    // Moving stickers take a lot of memory each, so those are made one after another.
+    if (list.some(motionOf)) for (const sticker of list) made.push(await work(sticker));
+    else made = await Promise.all(list.map(work));
+  } finally { $('download-all').textContent = label; }
+  for (const file of made) {
     if (!file) continue;
     const [, stem, ext] = file.name.match(/^(.*)(\.\w+)$/);
     let name = file.name;
