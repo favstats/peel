@@ -41,35 +41,6 @@ export function alphaBounds(data, w, h, threshold = 4, channels = 4) {
 
 const INF = 1e20;
 
-/** One line of the distance transform: squared distances, and which pixel each one leads to. */
-function nearestAlong(grid, from, offset, stride, length, f, g, v, z) {
-  let k = -1;
-  for (let q = 0; q < length; q++) {
-    f[q] = grid[offset + q * stride];
-    g[q] = from[offset + q * stride];
-    if (f[q] >= INF) continue;
-    let s = -INF;
-    while (k >= 0) {
-      const r = v[k];
-      s = (f[q] - f[r] + q * q - r * r) / (q - r) / 2;
-      if (s > z[k]) break;
-      k--;
-    }
-    if (k < 0) s = -INF;
-    k++;
-    v[k] = q;
-    z[k] = s;
-    z[k + 1] = INF;
-  }
-  if (k < 0) return;
-  for (let q = 0, i = 0; q < length; q++) {
-    while (z[i + 1] < q) i++;
-    const r = v[i];
-    grid[offset + q * stride] = f[r] + (q - r) * (q - r);
-    from[offset + q * stride] = g[r];
-  }
-}
-
 /** The alpha channel of RGBA pixels, 0..1. */
 export function alphaOf(data) {
   const alpha = new Float32Array(data.length / 4);
@@ -81,25 +52,52 @@ export function alphaOf(data) {
  * Distance from the middle of every pixel to the edge of a shape (exact, after Felzenszwalb & Huttenlocher).
  * A half-covered pixel says where inside it the edge runs, so results are finer than a pixel.
  * Negative just inside the shape. With inside = true, measures towards the empty side instead.
+ * Whoever only cares about what's `within` some distance gets it sooner. Further away it just says "far".
  */
-export function distanceField(alpha, w, h, { inside = false, faintest = 1 / 255 } = {}) {
+export function distanceField(alpha, w, h, { inside = false, faintest = 1 / 255, within = Infinity } = {}) {
   const grid = new Float64Array(w * h).fill(INF);
   const from = new Int32Array(w * h);
+  // Up and down every column: the nearest pixel of the shape is the last one that came by.
   for (let i = 0; i < grid.length; i++) {
-    if ((inside ? 1 - alpha[i] : alpha[i]) < faintest) continue;
-    grid[i] = 0;
-    from[i] = i;
+    if ((inside ? 1 - alpha[i] : alpha[i]) >= faintest) { grid[i] = 0; from[i] = i; }
+    else if (i >= w && grid[i - w] < INF) { grid[i] = grid[i - w] + 1; from[i] = from[i - w]; }
   }
-  const size = Math.max(w, h);
-  const f = new Float64Array(size);
-  const g = new Int32Array(size);
-  const z = new Float64Array(size + 1);
-  const v = new Uint32Array(size);
-  for (let x = 0; x < w; x++) nearestAlong(grid, from, x, w, h, f, g, v, z);
-  for (let y = 0; y < h; y++) nearestAlong(grid, from, y * w, 1, w, f, g, v, z);
-  for (let i = 0; i < grid.length; i++) {
-    const a = alpha[from[i]];
-    grid[i] = grid[i] >= INF ? 1e9 : Math.sqrt(grid[i]) + 0.5 - (inside ? 1 - a : a);
+  for (let i = grid.length - w - 1; i >= 0; i--) if (grid[i + w] + 1 < grid[i]) { grid[i] = grid[i + w] + 1; from[i] = from[i + w]; }
+
+  // Along every row, each of those is the bottom of a parabola, and the lowest one counts.
+  const [f, g, z, v] = [new Float64Array(w), new Int32Array(w), new Float64Array(w + 1), new Uint32Array(w)];
+  const most = Math.min(INF, within * within);
+  for (let row = 0; row < grid.length; row += w) {
+    let k = -1;
+    for (let q = 0; q < w; q++) {
+      const d = grid[row + q];
+      f[q] = d >= INF ? INF : d * d;
+      g[q] = from[row + q];
+      if (f[q] >= INF || f[q] > most || (!d && q && q < w - 1 && !f[q - 1] && !grid[row + q + 1])) continue; // the middle of a run is never nearest to anything outside it
+      let s = -INF;
+      while (k >= 0) {
+        const r = v[k];
+        s = (f[q] - f[r] + q * q - r * r) / (q - r) / 2;
+        if (s > z[k]) break;
+        k--;
+      }
+      if (k < 0) s = -INF;
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+    for (let q = 0, i = 0; q < w; q++) {
+      const at = row + q;
+      if (k >= 0) while (z[i + 1] < q) i++;
+      if (!f[q]) grid[at] = 0.5 - (inside ? 1 - alpha[at] : alpha[at]);
+      else if (k < 0) grid[at] = 1e9;
+      else {
+        const r = v[i];
+        const a = alpha[g[r]];
+        grid[at] = Math.sqrt(f[r] + (q - r) * (q - r)) + 0.5 - (inside ? 1 - a : a);
+      }
+    }
   }
   return grid;
 }

@@ -4,8 +4,7 @@ import { fitSticker, outlined, joined, castShadow } from './sticker.js';
 import { sprinkle, floats } from './party.js';
 import { dress, arrangeItems } from './dress.js';
 import { ITEMS } from './accessories.js';
-import { drawPuppet, isLocal, pose as matrix, rim, spotsAt, seatOf, both, apply, IDENTITY, ITEM_MOVES } from './puppet.js';
-import { shove } from './bend.js';
+import { drawPuppet, isLocal, pose as matrix, rim, momentOf, momentKey, mover, gridOf, seatOf, both, apply, IDENTITY, ITEM_MOVES } from './puppet.js';
 import { FPS } from './steps.js';
 
 export const MAX_TICKS = 89; // just under Telegram's limit of 3 seconds
@@ -249,7 +248,7 @@ function restingBox(arts, worn) {
   const box = { left: 0, top: 0, right: arts[0].width, bottom: arts[0].height };
   const still = () => 0;
   for (const { item, place, piece } of worn.flat()) {
-    const seat = seatOf({ ...item, how: '' }, place, [], still);
+    const seat = seatOf({ ...item, how: '' }, place, null, still);
     for (const [x, y] of rim(piece.canvas, 8)) grow(box, ...apply(seat, (x / piece.canvas.width) * place.w, (y / piece.canvas.height) * place.h));
   }
   return box;
@@ -277,6 +276,8 @@ function assemblePuppet(bare, posed, frameFor, options, speed) {
   const parts = options.parts ?? [];
 
   const used = new Set(loop.map(l => l.art));
+  const grids = arts.map((art, i) => (parts.length && used.has(i) ? gridOf(art, w, h) : null));
+  const doingAt = (art, beat) => (grids[art] ? momentOf(parts, grids[art], beat) : []);
   const rims = arts.map((art, i) => (used.has(i) ? rim(art, 5) : []));
   const hulls = new Map(worn.flat().map(({ item, piece }) => [item.id, rim(piece.canvas, 8).map(([x, y]) => [x / piece.canvas.width, y / piece.canvas.height])]));
   const air = frameFor(rw, rh);
@@ -285,10 +286,10 @@ function assemblePuppet(bare, posed, frameFor, options, speed) {
     const moved = [0, 0];
     loop.forEach(({ art, pose }, tick) => {
       const beat = clock(tick);
-      const spots = spotsAt(parts, w, h, beat);
-      for (const [x, y] of rims[art]) { shove(spots, x, y, moved); grow(box, ...apply(pose, x + moved[0], y + moved[1])); }
+      const move = grids[art] ? mover(doingAt(art, beat), grids[art]) : (x, y, o) => { o[0] = 0; o[1] = 0; };
+      for (const [x, y] of rims[art]) { move(x, y, moved); grow(box, ...apply(pose, x + moved[0], y + moved[1])); }
       for (const { item, place } of worn[art]) {
-        const seat = both(pose, seatOf({ ...item, at: ITEMS[item.kind]?.at }, place, spots, beat));
+        const seat = both(pose, seatOf({ ...item, at: ITEMS[item.kind]?.at }, place, move, beat));
         const sway = item.how === 'wave' ? Math.min(0.16, (0.07 * place.w) / place.h) : 0;
         for (const [x, y] of hulls.get(item.id)) for (const dy of sway ? [-sway, sway] : [0]) grow(box, ...apply(seat, x * place.w, (y + dy) * place.h));
       }
@@ -300,6 +301,7 @@ function assemblePuppet(bare, posed, frameFor, options, speed) {
   const fit = layOut(box, look, false);
   const turns = loop.some(l => l.pose.some((n, i) => Math.abs(n - IDENTITY[i]) > 1e-9));
   const puppet = cutOut(arts, worn, fit, options, look, used, 2);
+  puppet.grids = grids;
   const { x: X, y: Y, scale } = fit;
   const onSheet = m => both(both([scale, 0, 0, scale, X, Y], m), [1 / scale, 0, 0, 1 / scale, -X / scale, -Y / scale]);
   const clip = window && [X + window.left * scale - puppet.margin, 0, (window.right - window.left) * scale + puppet.margin * 2, Y + window.bottom * scale + puppet.margin];
@@ -309,7 +311,7 @@ function assemblePuppet(bare, posed, frameFor, options, speed) {
     const beat = clock(tick);
     if (!busy && !look.rainbow) {
       // Between two blinks nothing changes, so one picture will do.
-      const state = JSON.stringify([art, pose, spotsAt(parts, w, h, beat), worn[art].map(({ item }) => ITEM_MOVES[item.how] && beat(ITEM_MOVES[item.how].seconds))]);
+      const state = JSON.stringify([art, pose, momentKey(doingAt(art, beat)), worn[art].map(({ item }) => ITEM_MOVES[item.how] && beat(ITEM_MOVES[item.how].seconds))]);
       if (state === before) { frames[frames.length - 1].hold++; return; }
       before = state;
     }

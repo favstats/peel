@@ -3,8 +3,10 @@ import { TARGETS } from './targets.js';
 import { arrange, numbered } from './order.js';
 import { makeSortable } from './drag.js';
 import { makeHands } from './hands.js';
-import { makeLive, pulls, roundThing } from './live.js';
-import { PART_MOVES, ITEM_MOVES, isLocal, centreOn, span, spotOf } from './puppet.js';
+import { makeLive, partThing, stretchOver, PAD } from './live.js';
+import { PART_MOVES, ITEM_MOVES, isLocal, centreOn, span, tidyPath, puppetGrid, gridFor } from './puppet.js';
+import { shapeOf } from './shape.js';
+import { colourOf, drawMark, drawWay, wayOf } from './marks.js';
 import { craft, STYLES } from './craft.js';
 import { ITEMS, THEMES } from './accessories.js';
 
@@ -76,7 +78,7 @@ const canMove = () => abilities[goal().moving.as] !== false;
 const request = ({ doc, root }) => {
   const { outline, outlineColor, shadow, clean, style, target } = options;
   const { items, parts, extras, tint } = lookOf({ doc, root });
-  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { outline, outlineColor: tint ?? outlineColor, shadow, clean, style, cutout: doc.cutout, items, parts: parts.filter(p => p.how), extras } };
+  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { outline, outlineColor: tint ?? outlineColor, shadow, clean, style, cutout: doc.cutout, items: items.map(({ off, ...item }) => (off ? { ...item, how: '' } : item)), parts: parts.filter(p => p.how && !p.off), extras } };
 };
 const signature = s => JSON.stringify(request(s));
 
@@ -290,6 +292,8 @@ const player = {
     this.frames = [];
     $('play').hidden = true;
   },
+  /** Freezes the picture for a moment. Whatever is shown next starts it again. */
+  hold() { cancelAnimationFrame(this.request); },
   toggle() {
     this.paused = !this.paused;
     this.label();
@@ -320,18 +324,19 @@ $('play').addEventListener('click', () => player.toggle());
 
 // ---------- Working on the preview: what a sticker wears, and parts that move by themselves ----------
 
-let editing = null; // id of the accessory, words or part with a frame round it
-let choosing = false; // whether someone asked to pick a part
+const PAINTING = 0; // `editing` while someone is about to paint a new part
+let editing = null; // id of the accessory, words or part that's being worked on
 let view = null; // where things are on the picture on show
 let nextItem = 1;
 const live = makeLive($('live'), $('preview'));
+live.rest(() => editing === PAINTING || !!stroke || (editing !== null && partOf(editing)?.how === '' && !hands.holding));
 
 const nameOf = item => (item.kind === 'text' ? `“${item.text}”` : ITEMS[item.kind].name);
 const itemOf = id => lookOf(selected).items.find(i => i.id === id);
-const partOf = id => lookOf(selected).parts.find(p => p.id === id);
+const partOf = id => selected && lookOf(selected).parts.find(p => p.id === id);
+const partName = part => `Part ${part.no}`;
 
 function edit(id) {
-  choosing = false;
   if (editing === id) return drawMoves();
   if (selected) {
     const look = lookOf(selected);
@@ -340,6 +345,7 @@ function edit(id) {
   editing = id;
   if (id === null) hands.frame(null);
   drawMoves();
+  drawParts();
   render();
 }
 
@@ -353,14 +359,14 @@ function seen() {
   const places = view.places[frame?.art ?? 0] ?? [];
   return {
     at: [a, b, c, d, a * x + c * y + e, b * x + d * y + f], size: { w, h },
-    things: [...places.map(p => ({ ...p, x: p.x - x, y: p.y - y })), ...lookOf(selected).parts.map(part => roundThing(part, { w, h }))],
+    things: [...places.map(p => ({ ...p, x: p.x - x, y: p.y - y })), ...lookOf(selected).parts.map(part => partThing(part, puppetNow())).filter(Boolean)],
   };
 }
 
 let origin = null; // what's in hand, as it was when it was picked up
 
 /** Changes an item or a part by what a hand did to it. Sizes are on the preview's scale. */
-function change({ id, dx, dy, grow, turn, resizing, keys }) {
+function change({ id, dx, dy, grow, turn, keys, at }) {
   const { scale, size: { w, h } } = live.puppet;
   const item = itemOf(id);
   if (item) {
@@ -369,32 +375,38 @@ function change({ id, dx, dy, grow, turn, resizing, keys }) {
     return;
   }
   const part = partOf(id);
-  origin ??= { ...part, r: spotOf(part, w, h).r / span(w, h) };
-  if (resizing) part.r = Math.min(0.6, Math.max(0.03, origin.r * grow));
-  else if (pulls(part) && !keys) {
-    const u = span(w, h) * scale;
-    const far = Math.hypot(dx, dy) / u;
-    const give = far > 0.3 ? (0.3 + 0.2 * (1 - Math.exp((0.3 - far) / 0.2))) / far : 1; // it gets tougher the further it's pulled
-    Object.assign(part, { dx: (dx / u) * give, dy: (dy / u) * give });
-  } else Object.assign(part, { x: Math.min(1, Math.max(0, origin.x + dx / scale / w)), y: Math.min(1, Math.max(0, origin.y + dy / scale / h)) });
+  const u = span(w, h) * scale;
+  if (keys) {
+    const { centre } = shapeNow(part) ?? { centre: { x: w / 2, y: h / 2 } };
+    const [cx, cy] = [centre.x / span(w, h), centre.y / span(w, h)];
+    part.strokes = part.strokes.map(({ r, points }) => ({ r: Math.min(0.4, Math.max(0.02, r * grow)), points: points.map((n, i) => (i % 2 ? cy + (n - cy) * grow + dy / u : cx + (n - cx) * grow + dx / u)) }));
+    part.eye = part.how === 'blink' ? eyeOf(part) : null;
+    return;
+  }
+  const { x, y } = live.puppet;
+  origin ??= { trail: [] };
+  const far = Math.hypot(dx, dy) / u;
+  const give = far > 0.35 ? (0.35 + 0.2 * (1 - Math.exp((0.35 - far) / 0.2))) / far : 1; // it gets tougher the further it's pulled
+  Object.assign(part, { grab: [(at[0] - x) / u, (at[1] - y) / u], dx: (dx / u) * give, dy: (dy / u) * give });
+  origin.trail.push([part.dx, part.dy]);
 }
 
 const hands = makeHands({
+  stage: $('stage'),
   canvas: $('preview'),
   layer: $('hands'),
   view: seen,
   solid: (x, y) => (live.on ? live.solid(x, y) : $('preview').getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data[3] > 200),
-  eager: () => choosing,
+  eager: () => editing === PAINTING,
   soon: () => selected && piecesOf(selected).catch(() => {}),
   pick: edit,
-  tap([x, y], pulling) {
-    if (!canMove() || (editing !== null && !pulling)) return edit(null);
-    const { at: [a, b, c, d, e, f], size: { w, h } } = seen();
-    const det = a * d - b * c;
-    const id = nextItem++;
-    lookOf(selected).parts.push({ id, x: (d * (x - e) - c * (y - f)) / det / w, y: (a * (y - f) - b * (x - e)) / det / h, r: 0.16, dx: 0, dy: 0, how: '' });
-    edit(id);
+  tap(point) {
+    // While something is being worked on, a click beside it means it's done.
+    if (!canMove() || (editing !== null && partOf(editing)?.how !== '')) return edit(null);
+    painting.start(point);
+    painting.end(false);
   },
+  paint: { start: p => painting.start(p), move: p => painting.move(p), end: cancelled => painting.end(cancelled) },
   moving(by) {
     live.hold(by.id);
     change(by);
@@ -402,24 +414,220 @@ const hands = makeHands({
   moved(by) {
     change(by);
     live.hold(null);
-    origin = null;
     const part = partOf(by.id);
-    if (part && pulls(part) && !by.resizing && !by.keys) {
-      part.how ||= 'swing';
-      const { seconds, pulled } = PART_MOVES[part.how];
-      live.begin(part.id, seconds, pulled); // carries on from where it was let go
+    if (part && !by.keys) {
+      // The way it was dragged is the way it goes.
+      const { path, round, straight } = tidyPath(origin.trail);
+      Object.assign(part, { path, round, how: !straight ? 'path' : part.how === 'spring' ? 'spring' : 'swing' });
+      live.begin(part.id, PART_MOVES[part.how].seconds, round ? 0 : PART_MOVES[part.how].pulled); // carries on from where it was let go
     } else live.begin(by.id);
+    origin = null;
     localChanged();
   },
   remove(id) {
-    const look = lookOf(selected);
     if (!partOf(id)) { takeOff(id); $('shelf').querySelector('button').focus(); return; }
-    look.parts = look.parts.filter(p => p.id !== id);
-    editing = null;
-    localChanged();
-    $('move-part').focus({ preventScroll: true });
+    dropPart(id);
   },
 });
+
+function dropPart(id) {
+  const look = lookOf(selected);
+  look.parts = look.parts.filter(p => p.id !== id);
+  if (editing === id) { editing = null; hands.frame(null); }
+  localChanged();
+  $('move-part').focus({ preventScroll: true });
+}
+
+// ---------- Painting a part ----------
+
+let stroke = null; // { points, at, unit, part }: what's being painted right now, in points on the preview
+
+const painting = {
+  start(point) {
+    if (!canMove()) return;
+    const { at, size: { w, h } } = seen() ?? {};
+    if (!at) return;
+    if (player.frames.length) player.hold();
+    // Before it has been dragged anywhere, more paint belongs to the same part.
+    const part = editing && partOf(editing);
+    stroke = { points: [point], at, size: { w, h }, part: part?.how === '' ? part : null };
+    drawMarks();
+  },
+  move(point) {
+    if (!stroke) return;
+    const last = stroke.points.at(-1);
+    if (Math.hypot(point[0] - last[0], point[1] - last[1]) > 2) stroke.points.push(point);
+  },
+  async end(cancelled) {
+    if (!stroke) return;
+    const { points, at: [a, b, c, d, e, f], size: { w, h }, part } = stroke;
+    const u = span(w, h);
+    const det = a * d - b * c;
+    // Fewer points say just as much.
+    const few = points.filter((p, i) => i === 0 || i === points.length - 1 || i % Math.ceil(points.length / 80) === 0);
+    const painted = { r: brushSize(), points: few.flatMap(([x, y]) => [(d * (x - e) - c * (y - f)) / det / u, (a * (y - f) - b * (x - e)) / det / u]) };
+    const sticker = selected;
+    const ready = !cancelled && (await piecesOf(sticker).catch(() => null));
+    stroke = null;
+    if (!same(sticker, selected)) return;
+    if (!ready || !shapeNow({ strokes: [painted] })) {
+      if (!cancelled) help('Paint on the sticker itself.');
+      if (editing === null) render();
+      return;
+    }
+    if (part) { part.strokes = [...part.strokes, painted]; frameIt(); drawParts(); return; }
+    const { parts } = lookOf(selected);
+    const id = nextItem++;
+    parts.push({ id, no: Math.max(0, ...parts.map(p => p.no)) + 1, strokes: [painted], dx: 0, dy: 0, how: '' });
+    edit(id);
+  },
+};
+
+const brushSize = () => +$('brush').value / 100;
+
+/** The pieces of the sticker on show, once they're here. */
+const puppetNow = () => (live.on ? live.puppet : stock.puppet && stock.look === piecesKey(selected, false) ? stock.puppet : null);
+/** What was painted, as a shape. */
+function shapeNow(part) {
+  const puppet = puppetNow();
+  const grid = puppet && gridFor(puppet, part);
+  return grid && shapeOf(grid, part.strokes);
+}
+
+let pointed = null; // id of the part whose row someone points at
+let marking = 0;
+let pointer = null; // where the mouse is, to show the brush
+
+/** Shows on the preview what's painted. Runs for as long as there's something to show. */
+function drawMarks() {
+  cancelAnimationFrame(marking);
+  const canvas = $('marks');
+  const part = editing && partOf(editing);
+  if (!selected || $('preview').hidden || (!stroke && !part && editing !== PAINTING && !partOf(pointed))) { canvas.hidden = true; return; }
+  marking = requestAnimationFrame(drawMarks);
+  const { width, height } = $('preview');
+  if (canvas.width !== width + PAD * 2 || canvas.height !== height + PAD * 2) { canvas.width = width + PAD * 2; canvas.height = height + PAD * 2; stretchOver(canvas, { width, height }); }
+  canvas.hidden = false;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const at = stroke?.at ?? whereNow();
+  const puppet = puppetNow();
+  const { parts } = lookOf(selected);
+  if (at && puppet) {
+    const place = () => { ctx.setTransform(1, 0, 0, 1, PAD, PAD); ctx.transform(...at); };
+    for (const one of parts) {
+      const mine = one === part;
+      const strong = one.id === pointed || (mine && !one.how);
+      if (!strong && !mine && editing !== PAINTING) continue;
+      const grid = gridFor(puppet, one);
+      if (!grid) continue;
+      place();
+      const breath = 0.5 + 0.08 * Math.sin(performance.now() / 260);
+      drawMark(ctx, grid, one, { fill: strong && !(mine && hands.holding) ? breath : 0, line: mine && hands.holding ? 0.35 : strong || mine ? 1 : 0.6 });
+      const way = mine && hands.holding && origin ? null : (mine || strong) && !one.off && wayOf(grid, one);
+      const size = 1 / Math.hypot(at[0], at[1]);
+      if (way) drawWay(ctx, way.points, colourOf(one), { heads: way.heads, size });
+      if (mine && origin?.trail) {
+        const u = span(grid.w, grid.h);
+        drawWay(ctx, [[0, 0], ...origin.trail].map(([x, y]) => [(one.grab[0] + x) * u, (one.grab[1] + y) * u]), colourOf(one), { heads: 1, size });
+      }
+    }
+  }
+  ctx.setTransform(1, 0, 0, 1, PAD, PAD);
+  const next = colourOf(stroke?.part ?? (part && !part.how ? part : null) ?? { no: Math.max(0, ...parts.map(p => p.no)) + 1 });
+  const thick = at && puppet ? brushSize() * span(puppet.size.w, puppet.size.h) * Math.hypot(at[0], at[1]) * 2 : 50;
+  if (stroke) {
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.globalAlpha = 0.6;
+    ctx.strokeStyle = next;
+    ctx.lineWidth = thick;
+    ctx.beginPath();
+    stroke.points.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)));
+    if (stroke.points.length === 1) ctx.lineTo(stroke.points[0][0] + 0.1, stroke.points[0][1]);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  } else if (pointer && editing === PAINTING) {
+    ctx.beginPath();
+    ctx.arc(...pointer, thick / 2, 0, Math.PI * 2);
+    ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = next; ctx.stroke();
+  }
+}
+$('stage').addEventListener('pointermove', e => {
+  const r = $('preview').getBoundingClientRect();
+  pointer = e.pointerType === 'mouse' && r.width ? [((e.clientX - r.left) * $('preview').width) / r.width, ((e.clientY - r.top) * $('preview').height) / r.height] : null;
+});
+$('stage').addEventListener('pointerleave', () => { pointer = null; });
+
+/** A matrix from the artwork to the preview. */
+function whereNow() {
+  if (!live.on) return seen()?.at;
+  const { scale, x, y } = live.puppet;
+  return [scale, 0, 0, scale, x, y];
+}
+
+/** Everything that moves by itself, each with a small picture of where it is. */
+function drawParts() {
+  if (!selected) return;
+  const { parts, items } = lookOf(selected);
+  const rows = [
+    ...parts.filter(p => p.how || p.id === editing).map(part => ({ thing: part, name: partName(part), how: part.how ? PART_MOVES[part.how].name : 'New', part })),
+    ...items.filter(i => i.how).map(item => ({ thing: item, name: nameOf(item), how: ITEM_MOVES[item.how].name })),
+  ];
+  $('parts').hidden = !rows.length;
+  $('parts-hint').hidden = !!rows.length;
+  $('move-part').textContent = rows.some(r => r.part) ? 'Paint another part' : 'Paint a part to move';
+  $('parts').replaceChildren(...rows.map(({ thing, name, how, part }) => {
+    const box = el('input', { type: 'checkbox', checked: !thing.off, title: 'On or off', ariaLabel: `${name} moves` });
+    box.addEventListener('change', () => { if (box.checked) delete thing.off; else thing.off = true; localChanged(); });
+    const picture = el('canvas', { width: 104, height: 104 });
+    const open = el('button', { type: 'button', className: 'part-open', title: 'Change it', onclick: () => edit(thing.id) }, picture, el('span', {}, el('strong', { textContent: name }), el('small', { textContent: how })));
+    open.setAttribute('aria-pressed', thing.id === editing);
+    const away = el('button', { type: 'button', className: 'part-away', textContent: '×', title: 'Delete', ariaLabel: `Delete the movement of ${name}`, onclick: () => { if (part) dropPart(thing.id); else { thing.how = ''; localChanged(); } } });
+    const row = el('li', {}, box, open, away);
+    if (part) {
+      row.style.setProperty('--mark', colourOf(part));
+      const point = on => () => { pointed = on ? part.id : pointed === part.id ? null : pointed; drawMarks(); };
+      row.addEventListener('pointerenter', point(true));
+      row.addEventListener('pointerleave', point(false));
+      open.addEventListener('focus', () => { if (open.matches(':focus-visible')) point(true)(); });
+      open.addEventListener('blur', point(false));
+    }
+    drawPicture(picture, thing, part);
+    return row;
+  }));
+  if (!rows.some(r => r.thing.id === pointed)) pointed = null;
+}
+
+const pictures = new WeakMap(); // the latest picture of everything in the list
+/** The sticker, pale, with one part of it standing out. */
+async function drawPicture(canvas, thing, part) {
+  const sticker = selected;
+  const ctx = canvas.getContext('2d');
+  const before = pictures.get(thing);
+  if (before) ctx.drawImage(before, 0, 0); // until there's a new one
+  pictures.set(thing, canvas);
+  const puppet = live.on && same(working.sticker, sticker) ? live.puppet : await piecesOf(sticker).catch(() => null);
+  if (!puppet || pictures.get(thing) !== canvas) return;
+  ctx.clearRect(0, 0, 104, 104);
+  ctx.imageSmoothingQuality = 'high';
+  const { size: { w, h }, scale, zoom, margin } = puppet;
+  if (!part) {
+    const { image } = (puppet.all ?? puppet.items).find(i => i.id === thing.id)?.body ?? {};
+    if (!image) return;
+    const s = 96 / Math.max(image.width, image.height);
+    ctx.drawImage(image, 52 - (image.width * s) / 2, 52 - (image.height * s) / 2, image.width * s, image.height * s);
+    return;
+  }
+  const s = 96 / Math.max(w, h);
+  ctx.setTransform(s, 0, 0, s, 52 - (w * s) / 2, 52 - (h * s) / 2);
+  const { image } = puppet.bodies[0].body;
+  ctx.globalAlpha = 0.45;
+  ctx.drawImage(image, -margin / scale, -margin / scale, image.width / zoom / scale, image.height / zoom / scale);
+  ctx.globalAlpha = 1;
+  drawMark(ctx, gridFor(puppet, part) ?? puppetGrid(puppet), part, { fill: 0.95 });
+}
 
 /** After something got, changed or lost a movement of its own. */
 function localChanged() {
@@ -432,33 +640,38 @@ function localChanged() {
   render();
 }
 
-/** The row of movements for whatever has a frame round it. It takes the place of the buttons above the preview. */
+/** The row of movements for whatever is being worked on. It takes the place of the buttons above the preview. */
 function drawMoves() {
-  const item = editing !== null && itemOf(editing);
-  const part = editing !== null && partOf(editing);
+  const item = editing && itemOf(editing);
+  const part = editing && partOf(editing);
   const thing = item || part;
-  $('moves').hidden = !thing;
-  $('stage-bar').hidden = !!thing;
-  $('stage').classList.toggle('choosing', choosing);
+  const brush = editing === PAINTING;
+  $('moves').hidden = !thing && !brush;
+  $('stage-bar').hidden = !!thing || brush;
+  $('moves-list').hidden = !thing || !canMove();
+  $('brush-row').hidden = !brush && part?.how !== '';
+  if (part?.how === '') $('moves-list').hidden = false;
+  $('moves-done').textContent = brush ? 'Cancel' : 'Done';
+  $('stage').classList.toggle('painting', brush);
   if (thing) {
     const list = item ? { '': { name: 'Still' }, ...ITEM_MOVES } : PART_MOVES;
-    const kind = item ? 'item' : 'part';
+    const kind = item ? 'item' : part.path ? 'part with a path' : 'part';
     if ($('moves-list').dataset.kind !== kind) {
       $('moves-list').dataset.kind = kind;
-      $('moves-list').replaceChildren(...Object.entries(list).map(([how, { name }]) => {
+      $('moves-list').replaceChildren(...Object.entries(list).filter(([how]) => how !== 'path' || part.path).map(([how, { name }]) => {
         const box = el('input', { type: 'radio', name: 'how', value: how });
         box.addEventListener('change', () => setMove(how));
         return el('label', {}, box, el('span', { textContent: name }));
       }));
     }
-    $('moves-list').hidden = !canMove();
     document.querySelectorAll('input[name=how]').forEach(box => { box.checked = box.value === (thing.how ?? '') && (!part || !!part.how); });
     const chip = $('moves-list').querySelector('label:has(:checked)');
     if (chip) $('moves-list').scrollLeft = chip.offsetLeft - ($('moves-list').clientWidth - chip.offsetWidth) / 2; // on phones the row is longer than the screen
   }
   help(item ? 'Drag it anywhere.'
-    : part ? (!part.how ? 'Pull it, or pick a movement.' : pulls(part) ? 'Pull it further, or another way.' : 'Drag it to the right spot.')
-      : choosing ? 'Pull on the part that should move.' : '');
+    : part ? (part.how ? 'Drag it again to draw another way.' : 'Now drag it the way it should go.')
+      : brush ? 'Paint over a part, or draw a line round it.' : '');
+  drawMarks();
 }
 
 /** A line of help on the preview itself, where people are looking. */
@@ -467,19 +680,29 @@ function help(text) {
   $('tip').hidden = !text;
 }
 
+/** Where a blink closes: round the eye that was painted, or near enough. */
+function eyeOf(part) {
+  const shape = shapeNow(part);
+  if (!shape) return null;
+  const { w, h } = shape.size;
+  const u = span(w, h);
+  const spot = { x: shape.centre.x / w, y: shape.centre.y / h, r: (shape.radius * 1.5) / u };
+  return centreOn(live.puppet ?? stock.puppet, spot) ?? spot;
+}
+
 function setMove(how) {
   const [item, part] = [itemOf(editing), partOf(editing)];
   if (item) item.how = how;
   if (part) {
-    const { w, h } = live.puppet?.size ?? { w: 1, h: 1 };
-    if (how === 'blink' && live.on) Object.assign(part, centreOn(live.puppet, part) ?? {});
     part.how = how;
-    if (pulls(part) && !part.dx && !part.dy) {
-      // Never pulled, so it goes sideways as seen from the middle, like an ear or a tail would.
-      const [ox, oy] = [(part.x - 0.5) * w, (part.y - 0.5) * h];
-      const far = Math.hypot(ox, oy) || 1;
-      const still = far < 0.15 * span(w, h);
-      Object.assign(part, { dx: (still ? 1 : Math.abs(oy) / far) * 0.09, dy: (still ? 0 : (-Math.sign(oy || 1) * ox) / far) * 0.09 });
+    const shape = shapeNow(part);
+    if (how === 'blink') part.eye = eyeOf(part);
+    if (shape && !part.dx && !part.dy) {
+      // Never dragged, so it goes sideways as seen from its joint, like an ear or a tail would.
+      const u = span(shape.size.w, shape.size.h);
+      const [ax, ay] = [shape.tip.x - shape.pivot.x, shape.tip.y - shape.pivot.y];
+      const long = Math.hypot(ax, ay);
+      Object.assign(part, long > shape.radius * 0.3 ? { dx: (-ay / u) * 0.4, dy: (ax / u) * 0.4 } : { dx: 0.06, dy: 0 });
     }
   }
   const { seconds, from = 0 } = (part ? PART_MOVES : ITEM_MOVES)[how] ?? { seconds: 1 };
@@ -489,15 +712,17 @@ function setMove(how) {
 
 $('moves-done').addEventListener('click', () => edit(null));
 $('move-part').addEventListener('click', e => {
-  edit(null);
-  if (e.detail === 0) { // pressed with a key: there's no pointer to pull with, so start in the middle
-    lookOf(selected).parts.push({ id: nextItem, x: 0.5, y: 0.5, r: 0.16, dx: 0, dy: 0, how: '' });
+  if (e.detail === 0) { // pressed with a key: there's no pointer to paint with, so start with a dab in the middle
+    edit(null);
+    const { size: { w, h } } = seen();
+    const u = span(w, h);
+    const { parts } = lookOf(selected);
+    parts.push({ id: nextItem, no: Math.max(0, ...parts.map(p => p.no)) + 1, strokes: [{ r: 0.08, points: [w / 2 / u, h / 2 / u] }], dx: 0, dy: 0, how: '' });
     return edit(nextItem++);
   }
-  choosing = true;
-  drawMoves();
+  edit(PAINTING);
 });
-$('stage').addEventListener('pointerdown', e => { if (e.target === $('stage') || e.target.closest('#stage-bar, .chat, .placeholder')) edit(null); });
+$('stage').addEventListener('pointerdown', e => { if (editing === PAINTING) return; if (e.target === $('stage') || e.target.closest('#stage-bar, .chat, .placeholder')) edit(null); });
 addEventListener('keydown', e => { if (e.key === 'Escape' && !hands.holding) edit(null); });
 
 /** Where the artwork is on the page, or null while it's turned or stretched. */
@@ -528,7 +753,7 @@ function glide(from) {
 /** What the pieces look like, and with `layout`, also where they were. How things move doesn't matter here. */
 function piecesKey(sticker, layout) {
   const { options: { items, parts, ...rest }, ...other } = request(sticker);
-  return JSON.stringify([other, rest, items.map(({ how, dx, dy, turn, ...item }) => (layout ? { ...item, dx, dy, turn } : item))]);
+  return JSON.stringify([other, rest, items.map(({ how, off, dx, dy, turn, ...item }) => (layout ? { ...item, dx, dy, turn } : item))]);
 }
 
 let stock = { key: null }; // the newest pieces, fetched before they're needed
@@ -541,9 +766,10 @@ function piecesOf(sticker, keep = null) {
   const was = structuredClone(lookOf(sticker).items);
   const promise = call(sticker.doc.entry, 'pieces', { ...request(sticker), keep }).then(puppet => {
     puppet?.items.forEach(item => { item.was = was.find(i => i.id === item.id); });
+    if (stock.key === key) stock.puppet = puppet;
     return puppet;
   });
-  stock = { key, promise };
+  stock = { key, promise, look: piecesKey(sticker, false) };
   promise.catch(() => { if (stock.promise === promise) stock = { key: null }; });
   return promise;
 }
@@ -573,17 +799,19 @@ async function workOn(sticker) {
   clearTimeout(encodeTimer);
   $('download').disabled = false;
   if (!hands.holding) frameIt();
-  $('facts').textContent = 'Press Done when you like it.';
+  $('facts').textContent = editing === PAINTING ? '' : 'Press Done when you like it.';
+  drawMarks();
   return true;
 }
 
 function frameIt() {
+  if (!live.on) return;
   const { scale, x, y } = live.puppet;
-  const place = live.things().find(t => t.id === editing);
+  const place = editing && live.things().find(t => t.id === editing);
   const [item, part] = [itemOf(editing), partOf(editing)];
   if (!place) return hands.frame(null);
-  const sizes = item ? { least: 0.25 / item.scale, most: 4 / item.scale } : { least: 0.2, most: 5 };
-  hands.frame({ ...place, ...sizes, x: place.x * scale + x, y: place.y * scale + y, w: place.w * scale, h: place.h * scale, bends: !!part }, item ? nameOf(item) : `Moving part${part.how ? `: ${PART_MOVES[part.how].name}` : ''}`);
+  const on = place.hit && ((px, py) => place.hit((px - x) / scale, (py - y) / scale));
+  hands.frame({ ...place, on, pending: part?.how === '', least: item && 0.25 / item.scale, most: item && 4 / item.scale, x: place.x * scale + x, y: place.y * scale + y, w: place.w * scale, h: place.h * scale }, item ? nameOf(item) : `${partName(part)}${part.how ? `: ${PART_MOVES[part.how].name}` : ''}`);
 }
 
 const discard = result => { result?.bitmap?.close(); result?.frames?.forEach(f => f.bitmap.close()); };
@@ -836,7 +1064,7 @@ async function refreshThumbs() {
 
 function select(sticker) {
   const changedDoc = selected?.doc !== sticker.doc;
-  if (!same(selected, sticker)) { editing = null; choosing = false; hands.frame(null); }
+  if (!same(selected, sticker)) { editing = null; stroke = null; hands.frame(null); }
   selected = sticker;
   $('controls').inert = false;
   drawTray();
@@ -864,11 +1092,7 @@ function drawMotion() {
   $('no-motion').hidden = canMove();
   $('speed-row').hidden = !motion;
   $('part-field').hidden = !canMove();
-  $('parts').replaceChildren(...parts.filter(p => p.how).map(part => {
-    const button = el('button', { type: 'button', textContent: PART_MOVES[part.how].name, title: 'Change this part', onclick: () => edit(part.id) });
-    button.setAttribute('aria-pressed', part.id === editing);
-    return button;
-  }));
+  drawParts();
   $('speed').value = speed;
   const factor = 2 ** (speed / 2);
   $('speed-value').textContent = `${factor.toFixed(factor < 1 ? 2 : 1).replace(/\.?0+$/, '')}×`;

@@ -22,8 +22,9 @@ import { EXTRAS } from '../js/party.js';
 import { ITEMS, THEMES } from '../js/accessories.js';
 import { trace, edges, both, shift } from '../js/shapes.js';
 import { wrap } from '../js/lettering.js';
-import { bend, shove, whence, FOLDS } from '../js/bend.js';
-import { PART_MOVES, ITEM_MOVES, spotOf, spotsAt, isLocal } from '../js/puppet.js';
+import { bend, drape } from '../js/bend.js';
+import { makeGrid, shapeOf, cellAt, goesRound, displace } from '../js/shape.js';
+import { PART_MOVES, ITEM_MOVES, isLocal, alongPath, tidyPath, momentOf } from '../js/puppet.js';
 
 test('one side is always exactly 512 and the other never exceeds it', () => {
   for (const [w, h] of [[1000, 1000], [3000, 200], [200, 3000], [5, 4000], [4000, 5], [511, 512], [37, 41], [1, 1]]) {
@@ -322,24 +323,83 @@ test('words are spread evenly over a few lines', () => {
   assert.equal(wrap('  a   b ', widthOf).join(' '), 'a b');
 });
 
-test('bending never folds, and every point can be traced back', () => {
-  const out = [0, 0];
-  const cases = [{ dx: 30 * FOLDS, dy: 0 }, { dx: 10, dy: -12 }, { grow: 0.36 }, { shut: 0.92 }, { twist: 0.6 }];
-  for (const doing of cases) {
-    const spots = [{ cx: 50, cy: 50, r: 30, ...doing }];
-    for (let x = 15; x <= 85; x += 5) {
-      let last = -Infinity;
-      for (let y = 15; y <= 85; y += 1) {
-        shove(spots, x, y, out);
-        const [px, py] = [x + out[0], y + out[1]];
-        if (!doing.twist && !doing.dx) { assert.ok(py > last, `${JSON.stringify(doing)} keeps its order`); last = py; }
-        whence(spots, px, py, out);
-        assert.ok(Math.hypot(out[0] - x, out[1] - y) < 0.35, `${JSON.stringify(doing)} at ${x}, ${y}: ${out}`);
-      }
-    }
-    shove(spots, 50, 81, out);
-    assert.deepEqual(out, [0, 0], 'nothing moves outside the spot');
+/** A drawing for tests: `colour(x, y)` gives [r, g, b], or null for nothing there. 100 units on each side. */
+const drawing = colour => makeGrid(100, 100, (gw, gh, cell, pad) => {
+  const data = new Uint8ClampedArray(gw * gh * 4);
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+    const c = colour((i - pad + 0.5) * cell, (j - pad + 0.5) * cell);
+    if (c) data.set([...c, 255], (j * gw + i) * 4);
   }
+  return data;
+});
+const [SKIN, GREEN, DARK] = [[240, 160, 90], [40, 160, 90], [50, 30, 20]];
+const round = (x, y, cx, cy, r) => (x - cx) ** 2 + (y - cy) ** 2 < r * r;
+// A ball with a green ear on top, two eyes and a mouth.
+const ball = () => drawing((x, y) => (round(x, y, 38, 50, 5) || round(x, y, 62, 50, 5) || round(x, y, 50, 70, 7) ? DARK : round(x, y, 50, 60, 35) ? SKIN : x > 45 && x < 55 && y > 4 && y < 30 ? GREEN : null));
+const dab = (r, ...points) => ({ r, points });
+
+test('painting most of something takes all of it, and nothing next to it', () => {
+  const grid = ball();
+  const ear = shapeOf(grid, [dab(0.035, 0.5, 0.07, 0.5, 0.24)]);
+  assert.equal(ear.kind, 'attached');
+  assert.ok(ear.mask[cellAt(grid, 46, 6)] && ear.mask[cellAt(grid, 54, 15)], 'up to the edges');
+  assert.ok(!ear.mask[cellAt(grid, 50, 32)] && !ear.mask[cellAt(grid, 40, 30)], 'not the head');
+  assert.ok(ear.tip.y < ear.pivot.y, 'it bends from below');
+  const mouth = shapeOf(grid, [dab(0.06, 0.5, 0.7)]);
+  assert.equal(mouth.kind, 'inside');
+  assert.ok(mouth.mask[cellAt(grid, 56, 70)] && !mouth.mask[cellAt(grid, 50, 58)]);
+  assert.equal(shapeOf(grid, [dab(0.05, 0.05, 0.05)]), null, 'there is nothing to move in thin air');
+});
+
+test('a line drawn round something means what is inside it', () => {
+  const ring = Array.from({ length: 21 }, (_, i) => [0.38 + 0.12 * Math.cos((i / 20) * 6.1), 0.5 + 0.12 * Math.sin((i / 20) * 6.1)]).flat();
+  assert.ok(goesRound({ r: 0.05, points: ring }));
+  assert.ok(!goesRound({ r: 0.05, points: Array.from({ length: 21 }, (_, i) => [0.3 + 0.2 * Math.abs(Math.sin(i / 4)), 0.5]).flat() }), 'scribbling is not a ring');
+  const grid = ball();
+  assert.ok(shapeOf(grid, [{ r: 0.05, points: ring }]).mask[cellAt(grid, 38, 50)]);
+});
+
+test('an eye stays in one piece while the mouth next to it moves', () => {
+  const grid = ball();
+  const part = { id: 1, strokes: [dab(0.06, 0.5, 0.7)], how: 'swing', dx: 0.12, dy: 0 };
+  const doing = momentOf([part], grid, () => 0.25);
+  const out = [0, 0];
+  const at = (x, y) => { displace(doing, grid, -1, x, y, out); return [...out]; };
+  assert.ok(Math.abs(at(50, 70)[0] - 12) < 0.1, 'the mouth goes all the way');
+  const [left, right, low] = [at(35, 50), at(41, 50), at(38, 54)];
+  assert.ok(Math.abs(left[0] - right[0]) < 0.25 && Math.abs(left[0] - low[0]) < 0.25, `${left} ${right} ${low}`);
+  assert.deepEqual(at(50, 28), [0, 0], 'far away nothing moves');
+});
+
+test('a part that is off, or that nobody dragged yet, stays put', () => {
+  const grid = ball();
+  const part = { id: 1, strokes: [dab(0.06, 0.5, 0.7)], how: 'swing', dx: 0.1, dy: 0 };
+  assert.equal(momentOf([part], grid, () => 0.25).length, 1);
+  assert.equal(momentOf([{ ...part, off: true }, { ...part, how: '' }], grid, () => 0.25).length, 0);
+  assert.ok(isLocal({ parts: [part] }) && !isLocal({ parts: [{ ...part, off: true }], items: [{ how: '' }, { how: 'swing', off: true }] }));
+});
+
+test('a part goes the way it was dragged', () => {
+  const near = (a, b) => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.02, `${a} is close to ${b}`);
+  const line = tidyPath(Array.from({ length: 20 }, (_, i) => [i / 100, 0]));
+  assert.ok(line.straight && !line.round);
+  const arc = tidyPath(Array.from({ length: 30 }, (_, i) => [0.1 * Math.sin(i / 10), 0.1 - 0.1 * Math.cos(i / 10)]));
+  assert.ok(!arc.straight && !arc.round);
+  near(alongPath(arc, 0), [0, 0]);
+  near(alongPath(arc, 1), [0.1 * Math.sin(2.9), 0.1 - 0.1 * Math.cos(2.9)]);
+  const loop = tidyPath(Array.from({ length: 40 }, (_, i) => [0.1 * Math.cos((i / 39) * 6.2) - 0.1, 0.1 * Math.sin((i / 39) * 6.2)]));
+  assert.ok(loop.round && !loop.straight);
+  near(alongPath(loop, 0), alongPath(loop, 1));
+  near(alongPath(loop, 0.5), [-0.2, 0]);
+  assert.ok(tidyPath([]).straight, 'a hand that never moved');
+});
+
+test('a picture laid down without bending stays the same', () => {
+  const [width, height] = [24, 20];
+  const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 37) % 251));
+  const to = { data: new Uint8ClampedArray(data.length), width, height };
+  drape({ data, width, height }, [0, 0, 1], to, [0, 0, 1], { left: 0, top: 0, right: width, bottom: height }, (x, y, o) => { o[0] = 0; o[1] = 0; });
+  for (let y = 1; y < height - 2; y++) for (let x = 1; x < width - 2; x++) for (let c = 0; c < 4; c++) assert.ok(Math.abs(to.data[(y * width + x) * 4 + c] - data[(y * width + x) * 4 + c]) <= 1, `${x}, ${y}`);
 });
 
 test('a picture that isn’t bent stays the same', () => {
@@ -353,8 +413,8 @@ test('a picture that isn’t bent stays the same', () => {
 test('parts and accessories begin and end every round at rest', () => {
   for (const [name, { at, seconds, pulled }] of Object.entries(PART_MOVES)) {
     assert.ok(seconds > 0);
-    for (const t of [0, 1]) for (const v of Object.values(at(t))) assert.ok(Math.abs(v) < 1e-6, `${name} at ${t}`);
-    if (pulled !== undefined) assert.ok(at(pulled).pull > 0.99, `${name} carries on from where it was let go`);
+    for (const t of [0, 1]) for (const v of Object.values(at(t, {}))) assert.ok(Math.abs(v) < 1e-6, `${name} at ${t}`);
+    if (pulled !== undefined) assert.ok(((m => m.pull ?? m.along)(at(pulled, {}))) > 0.99, `${name} carries on from where it was let go`);
   }
   for (const [name, { at }] of Object.entries(ITEM_MOVES)) {
     for (const where of ['head', 'back', undefined]) {
@@ -362,15 +422,6 @@ test('parts and accessories begin and end every round at rest', () => {
       for (const key of Object.keys(a)) assert.ok(Math.abs(Math.sin(a[key] - (b[key] ?? 0))) < 0.01, `${name}: ${key}`);
     }
   }
-});
-
-test('a spot takes more along the further it’s pulled', () => {
-  const part = { x: 0.5, y: 0.5, r: 0.1, dx: 0, dy: 0, how: 'swing' };
-  assert.equal(spotOf(part, 100, 100).r, 10);
-  const far = spotOf({ ...part, dx: 0.22 }, 100, 100);
-  assert.ok(far.dx / far.r <= FOLDS + 1e-9);
-  assert.equal(spotsAt([{ ...part, how: '' }], 100, 100, () => 0).length, 0);
-  assert.ok(isLocal({ parts: [part] }) && !isLocal({ parts: [], items: [{ how: '' }] }));
 });
 
 test('stickers keep the chosen order, and new ones find a sensible place', () => {

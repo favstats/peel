@@ -67,11 +67,13 @@
     </div>
     <div class="stage-bar" id="moves" hidden>
       <div class="segments moves" id="moves-list" role="radiogroup" aria-label="How it moves"></div>
+      <label class="brush" id="brush-row" hidden><span>Brush</span><input type="range" id="brush" min="2" max="14" step="0.5" value="5" aria-label="Brush size"></label>
       <button class="button main" id="moves-done" type="button">Done</button>
     </div>
     <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
     <div class="hands" id="hands">
       <canvas id="live" aria-hidden="true" hidden></canvas>
+      <canvas id="marks" aria-hidden="true" hidden></canvas>
       <div class="hold" tabindex="0" role="group" hidden>
         <button type="button" class="off" aria-label="Take it off">×</button>
         <button type="button" class="grow" tabindex="-1" aria-label="Resize and turn"></button>
@@ -161,11 +163,14 @@
         <input type="range" id="speed" min="-4" max="4" step="1">
         <output id="speed-value" for="speed"></output>
       </div>
-      <div class="part-row" id="part-field">
-        <button type="button" class="button quiet" id="move-part">Move one part</button>
-        <div class="parts" id="parts" role="group" aria-label="Moving parts"></div>
-      </div>
       <p class="hint" id="no-motion" hidden>This browser can’t save moving stickers. A current version of Chrome, Edge, Safari or Firefox can.</p>
+    </fieldset>
+
+    <fieldset id="part-field">
+      <legend>Moving parts</legend>
+      <ul class="parts" id="parts" hidden></ul>
+      <p class="hint" id="parts-hint">Paint over an ear, a tail or an eye, then drag it the way it should go.</p>
+      <button type="button" class="button quiet" id="move-part">Paint a part to move</button>
     </fieldset>
 
     <fieldset>

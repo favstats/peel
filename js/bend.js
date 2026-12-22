@@ -1,70 +1,6 @@
 // Bends a picture softly, as if it were rubber. Works out where every pixel comes from, so there are no seams.
 
 /**
- * One soft spot: { cx, cy, r } plus what it's doing right now, any of
- * dx, dy (shoved over), grow (0.3 is 30% larger), shut (1 is squeezed flat, like an eyelid), twist (radians).
- * A spot moves most in its middle and not at all at its rim, so it always joins up with what's around it.
- */
-export function shove(spots, x, y, out, lids = true) {
-  let [ox, oy] = [0, 0];
-  for (const s of spots) {
-    const [px, py] = [x - s.cx, y - s.cy];
-    const far = (px * px + py * py) / (s.r * s.r);
-    if (far >= 1) continue;
-    const w = (1 - far) * (1 - far);
-    ox += w * (s.dx ?? 0) + w * px * (s.grow ?? 0);
-    oy += w * (s.dy ?? 0) + w * py * (s.grow ?? 0);
-    if (lids && s.shut) oy -= s.shut * lid(far) * py;
-    if (s.twist) {
-      const [cos, sin] = [Math.cos(s.twist * w), Math.sin(s.twist * w)];
-      ox += cos * px - sin * py - px;
-      oy += sin * px + cos * py - py;
-    }
-  }
-  out[0] = ox;
-  out[1] = oy;
-}
-
-/** An eyelid closes over most of its spot, not just the middle. */
-function lid(far) {
-  const u = Math.sqrt(far);
-  if (u <= 0.5) return 1;
-  const t = (u - 0.5) * 2;
-  return u >= 1 ? 0 : 1 - t * t * (3 - 2 * t);
-}
-
-/** The other way round: which point of the picture ends up at (x, y)? */
-export function whence(spots, x, y, out) {
-  // Guess, see where that point goes, and correct the guess.
-  let [px, py] = [x, y];
-  for (let tries = 0; tries < 60; tries++) {
-    shove(spots, px, py, out, false);
-    const [ex, ey] = [x - out[0] - px, y - out[1] - py];
-    px += ex;
-    py += ey;
-    if (ex * ex + ey * ey < 1e-4) break;
-  }
-  for (const s of spots) {
-    const across = (px - s.cx) ** 2;
-    const reach = s.r * s.r;
-    const target = py - s.cy;
-    if (!s.shut || across + target * target >= reach) continue;
-    // Points only ever move towards the middle line and never overtake each other, so halving the gap finds it.
-    let [low, high] = [Math.abs(target), Math.sqrt(reach - across)];
-    for (let i = 0; i < 14; i++) {
-      const mid = (low + high) / 2;
-      if (mid * (1 - s.shut * lid((across + mid * mid) / reach)) < Math.abs(target)) low = mid; else high = mid;
-    }
-    py = s.cy + Math.sign(target) * low;
-  }
-  out[0] = px;
-  out[1] = py;
-}
-
-/** The furthest a spot can be shoved for its size before the picture would fold over itself. */
-export const FOLDS = 0.55;
-
-/**
  * @param from   { data, width, height }: the picture, with `fz` pixels per unit, its corner at (fx, fy)
  * @param to     the same for the part of the result to fill in
  * @param source  (x, y, out) => the picture's point that ends up at (x, y)
@@ -121,6 +57,106 @@ export function bend(from, [fx, fy, fz], to, [tx, ty, tz], source, step = 6) {
         dst[o + 2] = (src[a + 2] * wa + src[b + 2] * wb + src[c + 2] * wc + src[d + 2] * wd) * by;
         dst[o + 3] = alpha; // these arrays round by themselves
       }
+    }
+  }
+}
+
+/**
+ * Lays a picture down as if it were cloth on a net: `place` says where every knot goes, and the picture stretches in between.
+ * It may end up on top of itself or of what's already there.
+ * @param from   { data, width, height, filled }: the picture, with `fz` pixels per unit, its corner at (fx, fy).
+ *               `filled` remembers which meshes have anything in them
+ * @param rect   { left, top, right, bottom }: the part of the picture to lay down, in units
+ * @param place  (x, y, out) => how far the point (x, y) goes
+ */
+export function drape(from, [fx, fy, fz], to, [tx, ty, tz], rect, place, step = 5) {
+  const cols = Math.max(1, Math.ceil((rect.right - rect.left) / step));
+  const rows = Math.max(1, Math.ceil((rect.bottom - rect.top) / step));
+  const [cw, ch] = [(rect.right - rect.left) / cols, (rect.bottom - rect.top) / rows];
+  const across = cols + 1;
+  const net = new Float64Array(across * (rows + 1) * 4); // where every knot is on the result, and in the picture
+  const moved = [0, 0];
+  for (let j = 0, n = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++, n += 4) {
+      const [x, y] = [rect.left + i * cw, rect.top + j * ch];
+      place(x, y, moved);
+      net[n] = (x + moved[0] - tx) * tz; net[n + 1] = (y + moved[1] - ty) * tz;
+      net[n + 2] = (x - fx) * fz - 0.5; net[n + 3] = (y - fy) * fz - 0.5;
+    }
+  }
+  if (from.filled?.length !== cols * rows) {
+    from.filled = new Uint8Array(cols * rows);
+    for (let j = 0, n = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++, n++) {
+        const a = (j * across + i) * 4;
+        const b = a + (across + 1) * 4;
+        const [x0, x1] = [Math.max(0, Math.floor(net[a + 2]) - 1), Math.min(from.width - 1, Math.ceil(net[b + 2]) + 1)];
+        const [y0, y1] = [Math.max(0, Math.floor(net[a + 3]) - 1), Math.min(from.height - 1, Math.ceil(net[b + 3]) + 1)];
+        search: for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (from.data[(y * from.width + x) * 4 + 3]) { from.filled[n] = 1; break search; }
+      }
+    }
+  }
+  for (let j = 0, n = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++, n++) {
+      if (!from.filled[n]) continue;
+      const a = (j * across + i) * 4;
+      const c = a + across * 4;
+      triangle(from, to, net, a, a + 4, c);
+      triangle(from, to, net, a + 4, c + 4, c);
+    }
+  }
+}
+
+/** One half of a mesh. Neighbours share their edges exactly, so every pixel is drawn once. */
+function triangle({ data: src, width: sw, height: sh }, { data: dst, width: w, height: h }, net, a, b, c) {
+  const [ax, ay, bx, by, cx, cy] = [net[a], net[a + 1], net[b], net[b + 1], net[c], net[c + 1]];
+  const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+  if (Math.abs(det) < 1e-6) return;
+  const top = Math.max(0, Math.ceil(Math.min(ay, by, cy) - 0.5));
+  const bottom = Math.min(h - 1, Math.ceil(Math.max(ay, by, cy) - 0.5) - 1);
+  // How the place in the picture changes with every pixel to the right, and every one down.
+  const [ub, uc, vb, vc] = [net[b + 2] - net[a + 2], net[c + 2] - net[a + 2], net[b + 3] - net[a + 3], net[c + 3] - net[a + 3]];
+  const ux = (ub * (cy - ay) - uc * (by - ay)) / det;
+  const uy = (uc * (bx - ax) - ub * (cx - ax)) / det;
+  const vx = (vb * (cy - ay) - vc * (by - ay)) / det;
+  const vy = (vc * (bx - ax) - vb * (cx - ax)) / det;
+  for (let y = top; y <= bottom; y++) {
+    const line = y + 0.5;
+    let left = Infinity;
+    let right = -Infinity;
+    for (let e = 0; e < 3; e++) {
+      let p = e === 0 ? a : e === 1 ? b : c;
+      let q = e === 0 ? b : e === 1 ? c : a;
+      if (net[p + 1] > net[q + 1] || (net[p + 1] === net[q + 1] && p > q)) { const s = p; p = q; q = s; }
+      if (net[p + 1] > line || net[q + 1] <= line) continue;
+      const x = net[p] + ((line - net[p + 1]) / (net[q + 1] - net[p + 1])) * (net[q] - net[p]);
+      if (x < left) left = x;
+      if (x > right) right = x;
+    }
+    const start = Math.max(0, Math.ceil(left - 0.5));
+    const end = Math.min(w, Math.ceil(right - 0.5));
+    let U = net[a + 2] + ux * (start + 0.5 - ax) + uy * (line - ay);
+    let V = net[a + 3] + vx * (start + 0.5 - ax) + vy * (line - ay);
+    for (let x = start, o = (y * w + start) * 4; x < end; x++, o += 4, U += ux, V += vx) {
+      const ix = Math.floor(U);
+      const iy = Math.floor(V);
+      if (ix < 0 || iy < 0 || ix >= sw - 1 || iy >= sh - 1) continue;
+      const i = (iy * sw + ix) * 4;
+      const k = i + sw * 4;
+      const u = U - ix;
+      const v = V - iy;
+      const wa = (1 - u) * (1 - v) * src[i + 3];
+      const wb = u * (1 - v) * src[i + 7];
+      const wc = (1 - u) * v * src[k + 3];
+      const wd = u * v * src[k + 7];
+      const alpha = wa + wb + wc + wd;
+      if (alpha < 0.5) continue;
+      const under = alpha > 254.5 ? 0 : dst[o + 3] * (1 - alpha / 255);
+      const by1 = 1 / (alpha + under);
+      dst[o] = (src[i] * wa + src[i + 4] * wb + src[k] * wc + src[k + 4] * wd + dst[o] * under) * by1;
+      dst[o + 1] = (src[i + 1] * wa + src[i + 5] * wb + src[k + 1] * wc + src[k + 5] * wd + dst[o + 1] * under) * by1;
+      dst[o + 2] = (src[i + 2] * wa + src[i + 6] * wb + src[k + 2] * wc + src[k + 6] * wd + dst[o + 2] * under) * by1;
+      dst[o + 3] = alpha + under;
     }
   }
 }
