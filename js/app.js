@@ -68,21 +68,33 @@ const goal = () => TARGETS[options.target];
 const canMove = () => abilities[goal().moving.as] !== false;
 const request = ({ doc, root }) => {
   const { target, movement, speed, ...look } = options;
-  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { ...look, cutout: doc.cutout, wear: doc.wear, extras: doc.extras } };
+  const { wear, extras } = lookOf({ doc, root });
+  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { ...look, cutout: doc.cutout, wear, extras } };
 };
 const signature = s => JSON.stringify(request(s));
 
-/** How a sticker moves, or null. "From your file" choices only count where the file has frames for them. */
-function motionOf({ doc, root }) {
-  const { kind, speed } = doc.motion;
-  if (!kind || !canMove() || (kind === 'hold' && !doc.extras.length) || (kind === 'timeline' && doc.frames < 2) || (kind === 'flipbook' && !(doc.flipbooks[root] > 1))) return null;
+/** How one sticker moves and dresses up. Each has its own, and starts out like its file's. */
+function lookOf({ doc, root }) {
+  if (!doc.looks.has(root)) doc.looks.set(root, structuredClone(doc.look));
+  return doc.looks.get(root);
+}
+
+/** Playing frames, or flipping through layers, needs a file that has them. */
+const canPlay = ({ doc, root }, kind) => ({ timeline: doc.frames > 1, flipbook: doc.flipbooks[root] > 1 }[kind] ?? true);
+
+/** How a sticker moves, or null when it stays still. */
+function motionOf(sticker) {
+  const { motion: { kind, speed }, extras } = lookOf(sticker);
+  if (!kind || !canMove() || (kind === 'hold' && !extras.length) || !canPlay(sticker, kind)) return null;
   return { kind, speed };
 }
 const fullRequest = s => ({ ...request(s), motion: motionOf(s) });
 const fullSignature = s => JSON.stringify(fullRequest(s));
 
+const baseName = doc => doc.name.replace(/\.(ps[db]|png|jpe?g|webp|gif|avif|heic)$/i, '');
+
 function fileName({ doc, root }, ext) {
-  const base = doc.name.replace(/\.(ps[db]|png|jpe?g|webp|gif|avif|heic)$/i, '');
+  const base = baseName(doc);
   const name = root === null ? base : `${base} ${doc.names.get(root)}`;
   return `${name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'sticker'}.${ext}`;
 }
@@ -106,7 +118,7 @@ async function openFiles(files) {
   const before = selected;
   let shown = false;
   await Promise.all(list.map(file => openFile(file, doc => {
-    if (shown || selected !== before) return drawTray();
+    if (shown || selected !== before) { drawTray(); return drawScope(); }
     shown = true;
     select(stickersOf(doc)[0]);
   })));
@@ -129,11 +141,11 @@ async function openFile(file, ready) {
     doc.flipbooks = info.flipbooks ?? {};
     doc.picture = info.picture;
     doc.cutout = true;
-    doc.wear = '';
-    doc.extras = [];
     abilities = info.abilities;
     // Files with frames of their own play those. Others start with the movement chosen last time.
-    doc.motion = info.frames > 1 ? { kind: 'timeline', speed: 0 } : { kind: options.movement, speed: options.speed };
+    const motion = info.frames > 1 ? { kind: 'timeline', speed: 0 } : { kind: options.movement, speed: options.speed };
+    doc.look = { motion, wear: '', extras: [], beforeParty: null };
+    doc.looks = new Map(); // by sticker
     doc.names = new Map();
     const collect = nodes => nodes.forEach(n => { doc.names.set(n.id, n.name); n.children && collect(n.children); });
     collect(doc.tree);
@@ -159,7 +171,7 @@ function closeDoc(doc) {
   call(doc.entry, 'close', { doc: doc.id });
   if (!docs.length) return reset();
   if (selected?.doc === doc) select(allStickers()[0] ?? { doc: docs[0], root: null });
-  else drawTray();
+  else { drawTray(); drawScope(); }
 }
 
 function reset() {
@@ -205,16 +217,17 @@ function paint(bitmap) {
 }
 
 /** Typical sizes on a phone, in CSS pixels. Emoji appear large on their own and small in a line of text. */
-const CHAT_SIZE = { telegram: 170, 'telegram-emoji': 96, whatsapp: 140, emoji: 48 };
+const CHAT_SIZE = { telegram: 170, 'telegram-emoji': 96, whatsapp: 140, emoji: 48, gif: 200 };
 
 let realSize = false;
 let shape = null; // size of the picture on show
 
-function setUpChat({ doc }, { width, height }) {
+function setUpChat(sticker, { width, height }) {
+  const { wear, extras } = lookOf(sticker);
   shape = { width, height };
   $('chat').hidden = !realSize;
   $('inline-line').hidden = goal().thing !== 'emoji';
-  $('chat-line').textContent = doc.extras.length || doc.wear ? 'Are we celebrating?' : 'How’s it going?';
+  $('chat-line').textContent = extras.length || wear ? 'Are we celebrating?' : 'How’s it going?';
   $('mini').dataset.size = CHAT_SIZE[options.target];
   for (const mini of minis) {
     const scale = mini.dataset.size / Math.max(width, height);
@@ -357,13 +370,15 @@ function show(sticker, key, result) {
 
 const describe = ({ width, height, seconds }) => `${width} × ${height} px${seconds ? `, ${seconds.toFixed(1)} s` : ''}`;
 
+const weight = bytes => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+
 /** Encode in the background once things settle, so the size is known and downloading is instant. */
 async function prepare(item, result) {
   try {
     const file = await encode(item.sticker);
     if (current !== item) return;
     item.file = file;
-    $('facts').textContent = `${describe(result)}, ${Math.max(1, Math.round(file.size / 1024))} KB. ${goal().fits}`;
+    $('facts').textContent = `${describe(result)}, ${weight(file.size)}. ${result.frames ? goal().fits : goal().fitsStill ?? goal().fits}`;
   } catch (error) {
     if (current === item) $('facts').textContent = error.message;
   }
@@ -472,7 +487,7 @@ function drawSteps() {
     $('whatsapp-still').hidden = allMove;
     $('whatsapp-moving').hidden = !someMove;
   }
-  $('how-title').textContent = { telegram: 'Add it to Telegram', 'telegram-emoji': 'Add it to Telegram', whatsapp: 'Add it to WhatsApp', emoji: 'Add it to Discord or Slack' }[target];
+  $('how-title').textContent = { telegram: 'Add it to Telegram', 'telegram-emoji': 'Add it to Telegram', whatsapp: 'Add it to WhatsApp', emoji: 'Add it to Discord or Slack', gif: 'Use your GIF' }[target];
   $('command').textContent = allMove ? '/newvideo' : '/newpack';
   $('emoji-kind').textContent = allMove ? 'video' : 'static';
   document.querySelectorAll('.mixed').forEach(part => { part.hidden = !someMove || allMove; });
@@ -483,7 +498,7 @@ function removeSticker({ doc, root }) {
   if (root === null || stickersOf(doc).length === 1) return closeDoc(doc);
   doc.visible.split.delete(root);
   if (same(selected, { doc, root })) select(stickersOf(doc)[0]);
-  else { drawTray(); drawLayers(); }
+  else { drawTray(); drawLayers(); drawScope(); }
 }
 
 function paintThumb(sticker, key, bitmap) {
@@ -523,43 +538,87 @@ function select(sticker) {
   selected = sticker;
   drawTray();
   drawLayers(changedDoc);
-  drawMotion();
-  drawParty();
+  drawLook();
   render();
 }
 
+/** The controls that belong to the selected sticker alone. */
+function drawLook() {
+  drawMotion();
+  drawParty();
+}
+
 function drawMotion() {
-  const { doc, root } = selected;
-  const choices = $('motion').options;
-  const has = { timeline: doc.frames > 1, flipbook: doc.flipbooks[root] > 1 };
-  for (const o of choices) if (o.value in has) o.hidden = o.disabled = !has[o.value];
-  $('own-frames').hidden = !has.timeline && !has.flipbook;
-  $('hold').hidden = $('hold').disabled = !doc.extras.length;
+  const { motion: { speed }, extras } = lookOf(selected);
+  const own = ['timeline', 'flipbook'];
+  for (const o of $('motion').options) if (own.includes(o.value)) o.hidden = o.disabled = !canPlay(selected, o.value);
+  $('own-frames').hidden = !own.some(kind => canPlay(selected, kind));
+  $('hold').hidden = $('hold').disabled = !extras.length;
   const motion = motionOf(selected);
   $('motion').value = motion?.kind ?? '';
   $('motion').disabled = !canMove();
   $('no-motion').hidden = canMove();
   $('speed-row').hidden = !motion;
-  $('speed').value = doc.motion.speed;
-  const factor = 2 ** (doc.motion.speed / 2);
+  $('speed').value = speed;
+  const factor = 2 ** (speed / 2);
   $('speed-value').textContent = `${factor.toFixed(factor < 1 ? 2 : 1).replace(/\.?0+$/, '')}×`;
+  // GIFs have no half see-through pixels, so there's nothing to make a soft shadow from.
+  const hard = (motion ? goal().moving : goal().still).as === 'gif';
+  $('shadow').disabled = hard;
+  $('shadow').checked = options.shadow && !hard;
+  drawScope();
 }
+
+/** Says whose movement and party these are, and offers to share them once they differ. */
+function drawScope() {
+  const all = allStickers();
+  $('scope').hidden = all.length < 2;
+  if (all.length < 2) return;
+  const { doc, root } = selected;
+  $('scope-name').textContent = root === null ? baseName(doc) : doc.names.get(root);
+  $('use-for-all').textContent = `Use for all ${all.length}`;
+  $('use-for-all').hidden = all.every(s => sameLook(s, selected));
+}
+
+function sameLook(sticker, model) {
+  const [a, b] = [lookOf(sticker), lookOf(model)];
+  const { kind, speed } = b.motion;
+  const moves = !canPlay(sticker, kind) || (a.motion.kind === kind && (!kind || a.motion.speed === speed));
+  return moves && a.wear === b.wear && a.extras.join() === b.extras.join();
+}
+
+$('use-for-all').addEventListener('click', () => {
+  const from = structuredClone(lookOf(selected));
+  const all = allStickers();
+  for (const sticker of all) {
+    if (same(sticker, selected)) continue;
+    const look = lookOf(sticker);
+    const { motion, wear, extras, beforeParty } = look;
+    look.beforeParty = from.beforeParty && (beforeParty ?? { motion: { ...motion }, wear, extras });
+    if (canPlay(sticker, from.motion.kind)) look.motion = { ...from.motion };
+    look.wear = from.wear;
+    look.extras = from.extras;
+  }
+  $('moved').textContent = `All ${all.length} now match ${$('scope-name').textContent}`;
+  $('motion').focus(); // the button is about to go
+  drawTray();
+  drawScope();
+});
 
 // ---------- Party ----------
 
 const extras = [...document.querySelectorAll('input[name=extra]')];
 
 function drawParty() {
-  const { doc } = selected;
-  $('wear').value = doc.wear;
-  extras.forEach(box => { box.checked = doc.extras.includes(box.value); });
-  $('party').textContent = doc.beforeParty ? 'Different party' : 'Party mode';
-  $('party-over').hidden = !doc.beforeParty;
+  const look = lookOf(selected);
+  $('wear').value = look.wear;
+  extras.forEach(box => { box.checked = look.extras.includes(box.value); });
+  $('party').textContent = look.beforeParty ? 'Different party' : 'Party mode';
+  $('party-over').hidden = !look.beforeParty;
 }
 
 function partyChanged() {
-  drawMotion();
-  drawParty();
+  drawLook();
   drawSteps();
   render();
 }
@@ -572,30 +631,30 @@ const PARTY_EXTRAS = [['confetti'], ['confetti', 'rainbow'], ['hearts'], ['spark
 const another = (list, last) => { const rest = list.filter(x => String(x) !== String(last)); return rest[Math.floor(Math.random() * rest.length)]; };
 
 $('party').addEventListener('click', () => {
-  const { doc } = selected;
-  doc.beforeParty ??= { motion: { ...doc.motion }, wear: doc.wear, extras: doc.extras };
-  const keepsOwnFrames = doc.frames > 1 && doc.beforeParty.motion.kind === 'timeline';
-  if (canMove() && !keepsOwnFrames) doc.motion.kind = another(PARTY_MOVES, doc.motion.kind);
-  doc.wear = another(PARTY_WEAR, doc.wear);
-  doc.extras = another(PARTY_EXTRAS, doc.extras);
+  const look = lookOf(selected);
+  look.beforeParty ??= { motion: { ...look.motion }, wear: look.wear, extras: look.extras };
+  const keepsOwnFrames = selected.doc.frames > 1 && look.beforeParty.motion.kind === 'timeline';
+  if (canMove() && !keepsOwnFrames) look.motion.kind = another(PARTY_MOVES, look.motion.kind);
+  look.wear = another(PARTY_WEAR, look.wear);
+  look.extras = another(PARTY_EXTRAS, look.extras);
   $('party').classList.remove('go');
   void $('party').offsetWidth; // restart the animation
   $('party').classList.add('go');
   partyChanged();
 });
 $('party-over').addEventListener('click', () => {
-  const { doc } = selected;
-  Object.assign(doc, doc.beforeParty, { beforeParty: null });
+  const look = lookOf(selected);
+  Object.assign(look, look.beforeParty, { beforeParty: null });
   partyChanged();
   $('party').focus();
 });
-$('wear').addEventListener('change', e => { selected.doc.wear = e.target.value; partyChanged(); });
+$('wear').addEventListener('change', e => { lookOf(selected).wear = e.target.value; partyChanged(); });
 extras.forEach(box => box.addEventListener('change', () => {
-  const { doc } = selected;
-  doc.extras = extras.filter(b => b.checked).map(b => b.value);
+  const look = lookOf(selected);
+  look.extras = extras.filter(b => b.checked).map(b => b.value);
   // Confetti should fall, so extras on a still sticker set it moving. Choosing "None" afterwards freezes them.
-  if (box.checked && !motionOf(selected)) doc.motion.kind = 'hold';
-  if (!doc.extras.length && doc.motion.kind === 'hold') doc.motion.kind = '';
+  if (box.checked && !motionOf(selected)) look.motion.kind = 'hold';
+  if (!look.extras.length && look.motion.kind === 'hold') look.motion.kind = '';
   partyChanged();
 }));
 
@@ -628,6 +687,7 @@ function toggle(doc, id, on) {
     if (on) selected = { doc, root: id };
     else if (selected.root === id) selected = stickersOf(doc)[0] ?? selected;
     drawTray();
+    drawLook();
     if (!stickersOf(doc).length) { current = null; showPlaceholder('No stickers turned on. Tick one in the list.'); return; }
   }
   render();
@@ -659,18 +719,19 @@ optionsChanged();
 
 /** Keeps the movement for the next file and the next visit. Ones that need the file's own frames or party extras don't carry over. */
 function rememberMotion() {
-  const { kind, speed } = selected.doc.motion;
+  const { kind, speed } = lookOf(selected).motion;
   if (['timeline', 'flipbook', 'hold'].includes(kind)) return;
   Object.assign(options, { movement: kind, speed });
   remember();
 }
 if (![...$('motion').options].some(o => o.value === options.movement)) options.movement = '';
 
-$('motion').addEventListener('change', e => { selected.doc.motion.kind = e.target.value; rememberMotion(); drawMotion(); drawSteps(); render(); });
-$('speed').addEventListener('input', e => { selected.doc.motion.speed = +e.target.value; rememberMotion(); drawMotion(); render(); });
+$('motion').addEventListener('change', e => { lookOf(selected).motion.kind = e.target.value; rememberMotion(); drawMotion(); drawSteps(); render(); });
+$('speed').addEventListener('input', e => { lookOf(selected).motion.speed = +e.target.value; rememberMotion(); drawMotion(); render(); });
 
 document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', () => {
   const { doc } = selected;
+  doc.look = structuredClone(lookOf(selected)); // stickers not seen before start like this one
   doc.mode = input.value;
   select(stickersOf(doc)[0] ?? { doc, root: doc.roots[0] });
 }));

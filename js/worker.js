@@ -51,7 +51,8 @@ const handlers = {
   },
   async render({ doc, root, visible, options, motion, target, encode }) {
     const goal = TARGETS[target];
-    options = { ...options, square: goal.square };
+    const { as } = motion ? goal.moving : goal.still;
+    options = { ...options, square: goal.square, shadow: options.shadow && as !== 'gif' }; // GIFs can't have half see-through pixels
     if (motion) {
       const it = await moving({ doc, root, visible, options, motion });
       if (!it) return { result: null };

@@ -45,8 +45,10 @@ export function makeSortable(row, dropped) {
     if (!keep) return row.replaceChildren(...start);
     // The click that follows letting go shouldn't also select the tile.
     const swallow = e => { e.stopPropagation(); e.preventDefault(); };
+    const listen = () => removeEventListener('click', swallow, { capture: true });
     addEventListener('click', swallow, { capture: true, once: true });
-    setTimeout(() => removeEventListener('click', swallow, { capture: true }));
+    addEventListener('pointerdown', listen, { capture: true, once: true }); // a new press is a new click
+    setTimeout(listen);
     dropped([...row.children]);
   };
 

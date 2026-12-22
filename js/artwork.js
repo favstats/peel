@@ -55,25 +55,40 @@ export class Artwork {
    */
   focus(draw, tidy, extra) {
     const coarse = this.levelFor(this.bounds);
-    const first = this.crop(draw(this.bounds, coarse), tidy);
+    const first = this.crop(draw(this.bounds, coarse), 1 << coarse, tidy);
     if (!first) return null;
     const rect = this.areaOf(first.area, 1 << coarse);
     const fine = this.levelFor(rect);
-    const closer = fine < coarse ? this.crop(draw(rect, fine), tidy, { ...first, size: first.size * 2 ** (coarse - fine) }) : null;
+    const closer = fine < coarse ? this.crop(draw(rect, fine), 1 << fine, tidy, this.closeUp(first, 1 << coarse, rect, 1 << fine)) : null;
     return this.cut(closer ?? first, 1 << (closer ? fine : coarse), extra);
   }
 
   /**
    * Where the artwork is on a canvas, after tidying, and what tidying could still do.
-   * @param known  size and backdrop from an earlier, rougher look
+   * @param unit   how many of the file's pixels one pixel here stands for
+   * @param known  what the rough look already found, from closeUp()
    */
-  crop(canvas, tidy = {}, known = {}) {
-    const found = this.cropAll([canvas], tidy, known);
+  crop(canvas, unit, tidy = {}, known = {}) {
+    const found = this.cropAll([canvas], unit, tidy, known);
     return found && { ...found, canvas: found.canvases[0] };
   }
 
+  /**
+   * Carries the findings of the rough look over to the closer one. Every selection gets the same rough look,
+   * so a speck found there is a speck however far the closer look zooms in.
+   */
+  closeUp({ backdrop, marks }, from, rect, to) {
+    const [w, h] = [Math.ceil((rect.right - rect.left) / to), Math.ceil((rect.bottom - rect.top) / to)];
+    const near = (v, edge, most) => Math.min(most, Math.max(0, Math.round((v * from - edge) / to)));
+    const move = m => ({
+      left: near(m.left - 1, rect.left, w), right: near(m.right + 1, rect.left, w),
+      top: near(m.top - 1, rect.top, h), bottom: near(m.bottom + 1, rect.top, h),
+    });
+    return { backdrop, marks: marks.map(list => list.map(move).filter(m => m.right > m.left && m.bottom > m.top)) };
+  }
+
   /** The same for several frames, measured as if stacked. */
-  cropAll(canvases, { clean, cutout } = {}, { size = null, backdrop = null } = {}) {
+  cropAll(canvases, unit, { clean, cutout } = {}, { backdrop = null, marks = [] } = {}) {
     const { width, height } = canvases[0];
     const images = canvases.map(c => c.getContext('2d').getImageData(0, 0, width, height));
     backdrop ??= findBackdrop(images[0].data, width, height);
@@ -86,20 +101,26 @@ export class Artwork {
     for (const { data } of images) for (let i = 0; i < most.length; i++) if (data[i * 4 + 3] > most[i]) most[i] = data[i * 4 + 3];
     let area = alphaBounds(most, width, height, 4, 1);
     if (!area) return null;
-    size ??= Math.max(area.right - area.left, area.bottom - area.top);
-    const specks = findSpecks(i => most[i], width, height, size);
-    const contexts = changed || (clean && specks.length) ? images.map(image => {
+    // Each picture is searched by itself: stacked up, a speck in one can hide behind the drawing in another.
+    const measure = { side: Math.max(this.bounds.right, this.bounds.bottom), unit };
+    const specks = images.map(({ data }, n) => [...(marks[n] ?? []), ...findSpecks(i => data[i * 4 + 3], width, height, measure)]);
+    const found = distinct(specks.flat());
+    const contexts = changed || (clean && found) ? images.map(image => {
       const ctx = makeCanvas(width, height, true);
       ctx.putImageData(image, 0, 0);
       return ctx;
     }) : canvases.map(c => c.getContext('2d'));
-    if (clean && specks.length) {
-      contexts.forEach(ctx => eraseSpecks(ctx, specks));
-      for (const s of specks) for (let y = s.top; y < s.bottom; y++) most.fill(0, y * width + s.left, y * width + s.right);
+    if (clean && found) {
+      most.fill(0);
+      images.forEach(({ data }, n) => {
+        for (const s of specks[n]) for (let y = s.top; y < s.bottom; y++) data.fill(0, (y * width + s.left) * 4, (y * width + s.right) * 4);
+        for (let i = 0; i < most.length; i++) if (data[i * 4 + 3] > most[i]) most[i] = data[i * 4 + 3];
+        eraseSpecks(contexts[n], specks[n]);
+      });
       area = alphaBounds(most, width, height, 4, 1);
       if (!area) return null;
     }
-    return { canvases: contexts.map(c => c.canvas), area, size, specks: specks.length, backdrop };
+    return { canvases: contexts.map(c => c.canvas), area, specks: found, marks: specks, backdrop };
   }
 
   cut({ canvas, area, specks, backdrop }, unit, extra) {
@@ -121,11 +142,11 @@ export class Artwork {
    */
   async focusAll(draw, tidy, extra) {
     const coarse = this.levelFor(this.bounds, FRAME_SIDE / 2);
-    const rough = this.cropAll(await draw(this.bounds, coarse), tidy);
+    const rough = this.cropAll(await draw(this.bounds, coarse), 1 << coarse, tidy);
     if (!rough) return null;
     const rect = this.areaOf(rough.area, 1 << coarse);
     const fine = this.levelFor(rect, FRAME_SIDE);
-    const closer = this.cropAll(await draw(rect, fine), tidy, { backdrop: rough.backdrop, size: rough.size * 2 ** (coarse - fine) });
+    const closer = this.cropAll(await draw(rect, fine), 1 << fine, tidy, this.closeUp(rough, 1 << coarse, rect, 1 << fine));
     const best = closer ?? rough;
     const cuts = best.canvases.map(canvas => this.cut({ ...best, canvas }, 1 << (closer ? fine : coarse), {}));
     return {
@@ -133,6 +154,13 @@ export class Artwork {
       specks: best.specks, backdrop: best.backdrop, ...extra,
     };
   }
+}
+
+/** How many separate places these boxes mark. A speck that stays put through an animation counts once. */
+function distinct(boxes) {
+  const places = [];
+  for (const b of boxes) if (!places.some(p => b.left < p.right && p.left < b.right && b.top < p.bottom && p.top < b.bottom)) places.push(b);
+  return places.length;
 }
 
 /** Thins out steps that wouldn't fit the time limit anyway, keeping an even spread and the total time. */

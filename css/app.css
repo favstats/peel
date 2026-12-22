@@ -123,7 +123,7 @@ body {
 .notes { grid-column: 1 / -1; display: grid; gap: 0.5rem; justify-items: center; }
 .notes:empty { display: none; }
 .note { margin: 0; padding: 0.55rem 0.9rem; border-radius: 0.6rem; background: var(--warn); font-size: 0.9rem; line-height: 1.4; max-width: 38rem; }
-.note button, .message button { font: inherit; font-weight: 650; color: inherit; background: none; border: 0; padding: 0; margin-left: 0.4rem; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
+.note button, .message button, .scope button { font: inherit; font-weight: 650; color: inherit; background: none; border: 0; padding: 0; margin-left: 0.4rem; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
 
 /* The sticker as it will look in a conversation */
 .chat { grid-area: 2 / 2; align-self: end; margin: 0 0.5rem 0 1.5rem; width: 13rem; }
@@ -200,6 +200,10 @@ select:disabled { opacity: 0.5; cursor: default; }
 .button.party.go { animation: party 0.4s; }
 @keyframes party { 25% { transform: rotate(-3deg) scale(1.04); } 60% { transform: rotate(3deg) scale(1.04); } }
 .party-row .button.quiet { background: var(--liner); }
+.scope { display: flex; justify-content: space-between; gap: 0.75rem; margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; color: var(--ink-soft); }
+.scope p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope button { flex: none; margin: 0; color: var(--ink); }
+.check:has(:disabled) { opacity: 0.5; cursor: default; }
 .hint { margin: 0.5rem 0 0; font-size: 0.9rem; color: var(--ink-soft); }
 
 .finish .button.quiet { background: var(--liner); }

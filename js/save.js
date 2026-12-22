@@ -24,6 +24,7 @@ export function resize(canvas, longest) {
 
 export async function saveStill(sheet, { side, still }) {
   const canvas = resize(sheet, side);
+  if (still.as === 'gif') return gif({ width: canvas.width, height: canvas.height, frames: [{ canvas, hold: 1 }] }, still.max);
   return still.as === 'webp' ? webpStill(canvas, still.max) : pngStill(canvas, still.max);
 }
 

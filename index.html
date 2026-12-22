@@ -72,6 +72,7 @@
         <option value="telegram-emoji">Telegram emoji</option>
         <option value="whatsapp">WhatsApp sticker</option>
         <option value="emoji">Discord or Slack emoji</option>
+        <option value="gif">Animated GIF</option>
       </select>
     </fieldset>
 
@@ -93,6 +94,8 @@
       <label class="check"><input type="checkbox" id="shadow"> <span>Soft shadow</span></label>
       <label class="check"><input type="checkbox" id="clean"> <span>Clean up stray specks</span></label>
     </fieldset>
+
+    <div class="scope" id="scope" hidden><p>Movement and party for <strong id="scope-name"></strong></p><button type="button" id="use-for-all"></button></div>
 
     <fieldset>
       <legend><label for="motion">Movement</label></legend>
@@ -198,6 +201,7 @@
           <li><strong>Discord:</strong> Server Settings, then Emoji, then Upload Emoji. Space for moving emoji comes with Nitro.</li>
           <li><strong>Slack:</strong> open the smiley menu in the message box, then Add Emoji, then Upload Image.</li>
         </ul>
+        <p class="hint" data-for="gif" hidden>Drop it into a Discord or Slack message, a slide or a web page. Telegram and WhatsApp fill in a GIF’s see-through parts, so make a sticker for those.</p>
       </details>
     </div>
   </aside>

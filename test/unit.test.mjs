@@ -95,6 +95,16 @@ test('leaves real drawing alone', () => {
   assert.deepEqual(sheet(), []);
 });
 
+test('the same speck gets the same answer beside large and small artwork, at any detail', () => {
+  for (const side of [900, 2400, 5000]) for (const speck of [1, 3, 5, 8]) for (const unit of [1, 2, 4]) for (const art of [side * 0.6, side * 0.16]) {
+    const n = Math.ceil(side / unit);
+    const [a, b] = [Math.round(n * 0.3), Math.round(n * 0.3 + art / unit)];
+    const mark = Math.max(1, Math.ceil(speck / unit));
+    const at = i => { const x = i % n; const y = Math.floor(i / n); return (x >= a && x < b && y >= a && y < b) || (x >= 5 && x < 5 + mark && y >= 5 && y < 5 + mark) ? 255 : 0; };
+    assert.equal(findSpecks(at, n, n, { side, unit }).length, 1, `file ${side}, speck ${speck}, shrunk ${unit}, artwork ${art}`);
+  }
+});
+
 test('diagonal neighbours count as one piece', () => {
   const line = Array.from({ length: 60 }, (_, i) => [20 + i, 300 + i, 1, 1]);
   assert.deepEqual(sheet(ART, ...line), []);

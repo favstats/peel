@@ -1,4 +1,4 @@
-// Writes looping GIFs with a see-through background, for Discord and Slack emoji.
+// Writes looping GIFs with a see-through background, for Discord and Slack emoji and for sharing anywhere.
 import { FPS, steps, TOO_DETAILED } from './steps.js';
 
 const bin = (d, p) => ((d[p] >> 3) << 10) | ((d[p + 1] >> 3) << 5) | (d[p + 2] >> 3);

@@ -205,13 +205,13 @@ export class PsdDocument extends Artwork {
     try { full = getCompositeCanvas(this.psd); } catch { return null; }
     if (!full) return null;
     const level = this.levelFor(this.bounds);
-    const found = this.crop(this.compositor.shrink(full, 0, 0, level).canvas, tidy);
+    const found = this.crop(this.compositor.shrink(full, 0, 0, level).canvas, 1 << level, tidy);
     if (!found) return null;
     const art = this.cut(found, 1 << level, { notes: [] });
     if (art.opaque && this.layers.length) {
       // Some apps save a white-backed preview even though the layers are transparent.
       const isShown = l => visible.has(this.idOf.get(l));
-      const layers = this.crop(this.compositor.render(this.topLevel, isShown, this.bounds, level));
+      const layers = this.crop(this.compositor.render(this.topLevel, isShown, this.bounds, level), 1 << level);
       if (layers && !this.cut(layers, 1 << level, {}).opaque) return null;
     }
     return art;

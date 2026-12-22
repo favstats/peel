@@ -9,6 +9,7 @@ Drop in a picture, get a sticker or emoji for Telegram, WhatsApp, Discord or Sla
 - Hides or removes plain backgrounds, trims empty space, and adds an optional outline and shadow
 - Spots stray pixels that would get an outline of their own, and cleans them up if you ask
 - Makes moving stickers from animated GIFs and WebPs, from Photoshop's frame animation, from layers used as pages of a flipbook, or by adding one of 14 ready-made movements
+- Gives every sticker its own movement and party, or shares one with all of them
 - Throws a party: hats, ears, confetti, hearts, sparkles, bubbles, music, snow and rainbow outlines
 - Shows how large the result will look in a chat, at the press of a button
 - Remembers your outline, movement and target for next time
@@ -24,6 +25,7 @@ Drop in a picture, get a sticker or emoji for Telegram, WhatsApp, Discord or Sla
 | [Telegram emoji](https://core.telegram.org/stickers) | 100 × 100 px | PNG | WebM, 256 KB, under 3 s |
 | [WhatsApp sticker](https://github.com/WhatsApp/stickers/tree/main/Android) | 512 × 512 px | WebP, 100 KB | WebP, 500 KB |
 | [Discord](https://support.discord.com/hc/en-us/articles/360036479811-How-to-Add-Custom-Emojis-on-Discord) or [Slack](https://slack.com/help/articles/206870177-Add-custom-emoji-and-aliases-to-your-workspace) emoji | 128 × 128 px | PNG, 128 KB | GIF, 128 KB, 50 frames |
+| Animated GIF, for anywhere else | longest side 512 px | GIF | GIF, 8 MB |
 
 ## Put it on GitHub Pages
 
@@ -67,7 +69,8 @@ When nothing is hidden, Peel uses the picture Photoshop saved in the file, so it
 - Bevels, satin, vibrance, color balance and photo filter are very close but not identical. Peel says so when a sticker depends on something it can't match exactly.
 - Only plain backgrounds can be removed. A person cut out of a photo needs another tool first.
 - WhatsApp takes moving stickers only through a sticker-maker app.
-- GIFs have no half see-through pixels, so moving Discord and Slack emoji have harder edges and no soft shadow.
+- GIFs have no half see-through pixels, so they have harder edges and no soft shadow. That includes moving Discord and Slack emoji.
+- Telegram and WhatsApp turn GIFs into videos, which fills in the see-through parts. Stickers don't have that problem.
 - Moving stickers can't use Photoshop's video timeline (keyframes), only frame animation.
 - Lab, Duotone and Multichannel files need converting to RGB.
 - Needs a browser from about 2024 or later: Safari 16.4, Chrome 105, Firefox 121. Moving stickers need one that can encode VP9 video, and Peel says so if yours can't.

@@ -2,8 +2,11 @@
 // They matter because each one gets its own ring of outline, and shrinks the artwork by stretching its crop.
 
 const VISIBLE = 4; // alpha out of 255, the same cut-off the crop uses
-const TINY = 0.01; // of the artwork's longest side
+// Measured against the whole file, never against the artwork being looked at.
+// Otherwise the same speck would count beside a large layer and be let through beside a small one.
+const TINY = 0.01; // of the file's longest side
 const APART = 0.008;
+const MOST = 24; // pixels in the file; anything larger was drawn on purpose, however large the file
 
 /** Horizontal runs of visible pixels, joined into connected pieces. */
 function pieces(alphaAt, w, h) {
@@ -46,18 +49,17 @@ const side = p => Math.max(p.right - p.left, p.bottom - p.top);
 /**
  * Boxes around stray specks.
  * @param alphaAt  pixel index => alpha 0..255
- * @param size     longest side of the artwork in these pixels, when it's already known
+ * @param side     longest side of the whole file, in its own pixels
+ * @param unit     how many of the file's pixels one of these stands for
  */
-export function findSpecks(alphaAt, w, h, size = null) {
+export function findSpecks(alphaAt, w, h, { side: file = Math.max(w, h), unit = 1 } = {}) {
   const all = pieces(alphaAt, w, h);
   if (all.pieces.length < 2) return [];
-  const longest = size ?? side(all.pieces.reduce((a, b) => ({
-    left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom),
-  })));
   const biggest = Math.max(...all.pieces.map(side));
-  // Shrinking smears a single pixel over its neighbours, hence the floor of 3.
-  const limit = Math.min(Math.max(3, longest * TINY), biggest / 8);
-  const reach = Math.max(2, Math.round(longest * APART));
+  // Shrinking smears a speck over one more pixel. The last part protects artwork made of dots.
+  const largest = Math.min(MOST, Math.max(3, file * TINY)) / unit + (unit > 1 ? 1 : 0);
+  const limit = Math.min(largest, biggest / 12);
+  const reach = Math.max(2, Math.round(Math.min(MOST, file * APART) / unit));
   for (const p of all.pieces) p.tiny = side(p) <= limit;
   const alone = p => {
     for (let y = Math.max(0, p.top - reach); y < Math.min(h, p.bottom + reach); y++) {
