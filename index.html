@@ -8,23 +8,40 @@
 <title>Peel: turn pictures into stickers</title>
 <meta name="description" content="Turn a picture, GIF or Photoshop file into a sticker or emoji for Telegram, WhatsApp, Discord or Slack. Free, and your files never leave your device.">
 <meta name="theme-color" content="#d3e3f8">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Peel">
+<meta property="og:title" content="Peel: turn pictures into stickers">
+<meta property="og:description" content="Dress it up, make it move, and send it on Telegram, WhatsApp, Discord or Slack. Free, and your files never leave your device.">
+<meta property="og:url" content="https://favstats.github.io/peel/">
+<meta property="og:image" content="https://favstats.github.io/peel/card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Three orange stickers wearing a party hat, a crown and bunny ears">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="img/icon-192.png">
 <link rel="apple-touch-icon" href="img/icon-apple.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preload" href="fonts/bagel-fat-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<script src="js/paper.js"></script>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 
 <header class="bar">
   <h1 class="wordmark">Peel</h1>
+  <div class="papers" id="papers" role="radiogroup" aria-label="Page colour">
+    <label title="Blue"><input type="radio" name="paper" value="blue" checked><span class="unseen">Blue</span></label>
+    <label title="Pink"><input type="radio" name="paper" value="pink"><span class="unseen">Pink</span></label>
+    <label title="Mint"><input type="radio" name="paper" value="mint"><span class="unseen">Mint</span></label>
+    <label title="Night"><input type="radio" name="paper" value="night"><span class="unseen">Night</span></label>
+  </div>
   <button class="button quiet" id="add" hidden>Add files</button>
 </header>
 
 <main id="start" class="start">
   <div class="pitch">
     <p class="headline">Drop a picture, peel off a sticker</p>
-    <p class="lede">Peel trims, outlines and resizes your artwork for Telegram, WhatsApp, Discord or Slack. Make it wiggle, give it a party hat, or turn every Photoshop layer into its own sticker.</p>
+    <p class="lede">Peel trims, outlines and resizes your artwork for Telegram, WhatsApp, Discord or Slack. Make it wiggle, dress it up, or turn every Photoshop layer into its own sticker.</p>
     <div class="actions">
       <button class="button main" id="choose">Choose files</button>
       <button class="button quiet" id="sample">Try a sample</button>
@@ -49,6 +66,13 @@
       <button class="button quiet" id="play" type="button" hidden>Pause</button>
     </div>
     <canvas id="preview" width="512" height="512" role="img" aria-label="Sticker preview"></canvas>
+    <div class="hands" id="hands" hidden>
+      <canvas aria-hidden="true"></canvas>
+      <div class="hold" tabindex="0" role="group">
+        <button type="button" class="off" aria-label="Take it off">×</button>
+        <button type="button" class="grow" tabindex="-1" aria-label="Resize and turn"></button>
+      </div>
+    </div>
     <p class="placeholder" id="placeholder" role="status"></p>
     <figure class="chat" id="chat" hidden>
       <div class="chat-lines" aria-hidden="true">
@@ -95,7 +119,7 @@
       <label class="check"><input type="checkbox" id="clean"> <span>Clean up stray specks</span></label>
     </fieldset>
 
-    <div class="scope" id="scope" hidden><p>Movement and party for <strong id="scope-name"></strong></p><button type="button" id="use-for-all"></button></div>
+    <div class="scope" id="scope" hidden><p>Just for <strong id="scope-name"></strong></p><button type="button" id="use-for-all"></button></div>
 
     <fieldset>
       <legend><label for="motion">Movement</label></legend>
@@ -136,6 +160,21 @@
     </fieldset>
 
     <fieldset>
+      <legend>Dress up</legend>
+      <div class="chips themes" id="themes" role="radiogroup" aria-label="Theme"></div>
+      <div class="shelf" id="shelf" role="group" aria-label="Accessories"></div>
+      <div class="segments wide" role="radiogroup" aria-label="Drawing style">
+        <label><input type="radio" name="style" value="glossy"><span>Glossy</span></label>
+        <label><input type="radio" name="style" value="puffy"><span>Puffy</span></label>
+        <label><input type="radio" name="style" value="doodle"><span>Doodle</span></label>
+      </div>
+      <div class="row words">
+        <input type="text" id="words" maxlength="60" placeholder="Add words, like LOL" aria-label="Words on the sticker" autocomplete="off">
+        <input type="color" id="words-color" aria-label="Colour of the words">
+      </div>
+    </fieldset>
+
+    <fieldset>
       <legend>Party</legend>
       <div class="row party-row">
         <button class="button party" id="party" type="button">Party mode</button>
@@ -148,20 +187,9 @@
         <label><input type="checkbox" name="extra" value="bubbles"><span>Bubbles</span></label>
         <label><input type="checkbox" name="extra" value="music"><span>Music</span></label>
         <label><input type="checkbox" name="extra" value="snow"><span>Snow</span></label>
+        <label><input type="checkbox" name="extra" value="petals"><span>Petals</span></label>
+        <label><input type="checkbox" name="extra" value="bats"><span>Bats</span></label>
         <label><input type="checkbox" name="extra" value="rainbow"><span>Rainbow outline</span></label>
-      </div>
-      <div class="row wear">
-        <label for="wear">Wearing</label>
-        <select id="wear">
-          <option value="">Nothing extra</option>
-          <option value="party">Party hat</option>
-          <option value="crown">Crown</option>
-          <option value="santa">Santa hat</option>
-          <option value="cat">Cat ears</option>
-          <option value="bunny">Bunny ears</option>
-          <option value="bow">Bow</option>
-          <option value="flower">Flower</option>
-        </select>
       </div>
     </fieldset>
 

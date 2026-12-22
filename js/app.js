@@ -2,6 +2,9 @@ import { zip } from './zip.js';
 import { TARGETS } from './targets.js';
 import { arrange, numbered } from './order.js';
 import { makeSortable } from './drag.js';
+import { makeHands } from './hands.js';
+import { craft, STYLES } from './craft.js';
+import { ITEMS, THEMES } from './accessories.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -48,10 +51,12 @@ function call(entry, type, payload = {}, transfer = []) {
 
 // ---------- State ----------
 
-const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false, target: 'telegram', movement: '', speed: 0 };
+const DEFAULTS = { outline: 8, outlineColor: '#ffffff', shadow: true, clean: false, target: 'telegram', movement: '', speed: 0, style: 'glossy', theme: 'party', paper: 'blue' };
 const options = { ...DEFAULTS };
 try { Object.assign(options, JSON.parse(localStorage.getItem('peel') || '{}')); } catch { /* storage is blocked or damaged */ }
 if (!(options.target in TARGETS)) options.target = DEFAULTS.target;
+if (!(options.theme in THEMES)) options.theme = DEFAULTS.theme;
+if (!STYLES.includes(options.style)) options.style = DEFAULTS.style;
 
 const docs = [];
 let nextDoc = 1;
@@ -67,9 +72,9 @@ const same = (a, b) => !!a && !!b && a.doc === b.doc && a.root === b.root;
 const goal = () => TARGETS[options.target];
 const canMove = () => abilities[goal().moving.as] !== false;
 const request = ({ doc, root }) => {
-  const { target, movement, speed, ...look } = options;
-  const { wear, extras } = lookOf({ doc, root });
-  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { ...look, cutout: doc.cutout, wear, extras } };
+  const { outline, outlineColor, shadow, clean, style, target } = options;
+  const { items, extras, tint } = lookOf({ doc, root });
+  return { doc: doc.id, root, visible: [...doc.visible[doc.mode]], target, options: { outline, outlineColor: tint ?? outlineColor, shadow, clean, style, cutout: doc.cutout, items, extras } };
 };
 const signature = s => JSON.stringify(request(s));
 
@@ -145,7 +150,7 @@ async function openFile(file, ready) {
     abilities = info.abilities;
     // Files with frames of their own play those. Others start with the movement chosen last time.
     const motion = info.frames > 1 ? { kind: 'timeline', speed: 0 } : { kind: options.movement, speed: options.speed };
-    doc.look = { motion, wear: '', extras: [], beforeParty: null };
+    doc.look = { motion, items: [], extras: [], tint: null, beforeParty: null };
     doc.looks = new Map(); // by sticker
     doc.names = new Map();
     const collect = nodes => nodes.forEach(n => { doc.names.set(n.id, n.name); n.children && collect(n.children); });
@@ -171,6 +176,7 @@ function closeDoc(doc) {
   doc.entry.load -= doc.size;
   call(doc.entry, 'close', { doc: doc.id });
   if (!docs.length) return reset();
+  settled();
   if (selected?.doc === doc) select(allStickers()[0] ?? { doc: docs[0], root: null });
   else { drawTray(); drawScope(); }
 }
@@ -178,6 +184,8 @@ function closeDoc(doc) {
 function reset() {
   selected = current = null;
   order = [];
+  editing = null;
+  settled();
   player.stop();
   $('start').hidden = false;
   $('work').hidden = true;
@@ -224,11 +232,11 @@ let realSize = false;
 let shape = null; // size of the picture on show
 
 function setUpChat(sticker, { width, height }) {
-  const { wear, extras } = lookOf(sticker);
+  const { items, extras } = lookOf(sticker);
   shape = { width, height };
   $('chat').hidden = !realSize;
   $('inline-line').hidden = goal().thing !== 'emoji';
-  $('chat-line').textContent = extras.length || wear ? 'Are we celebrating?' : 'How’s it going?';
+  $('chat-line').textContent = extras.length ? 'Are we celebrating?' : items.length ? 'Going out tonight?' : 'How’s it going?';
   $('mini').dataset.size = CHAT_SIZE[options.target];
   for (const mini of minis) {
     const scale = mini.dataset.size / Math.max(width, height);
@@ -305,6 +313,47 @@ const player = {
 };
 $('play').addEventListener('click', () => player.toggle());
 
+// ---------- Arranging what a sticker wears ----------
+
+let editing = null; // id of the item with a frame round it
+let view = null; // where things are on the picture on show
+let nextItem = 1;
+
+const nameOf = item => (item.kind === 'text' ? `“${item.text}”` : ITEMS[item.kind].name);
+
+function edit(id) {
+  if (editing === id) return;
+  editing = id;
+  render();
+}
+
+const hands = makeHands({
+  canvas: $('preview'),
+  layer: $('hands'),
+  view: () => {
+    if (!view?.places) return null;
+    const frame = player.frames.length ? player.shown : null;
+    return frame ? { at: frame.at, places: view.places[frame.art] ?? view.places[0] } : { at: view.at, places: view.places[0] };
+  },
+  pick: edit,
+  paint: bitmap => paint(bitmap),
+  lift: id => call(selected.doc.entry, 'lift', { ...request(selected), id }),
+  moved({ id, dx, dy, scale, turn }) {
+    const item = lookOf(selected).items.find(i => i.id === id);
+    if (!item) return;
+    item.dx += dx;
+    item.dy += dy;
+    item.scale = Math.min(4, Math.max(0.25, item.scale * scale));
+    item.turn += turn;
+    touch(selected);
+    drawScope();
+    render();
+  },
+  remove: id => { takeOff(id); $('shelf').querySelector('button').focus(); },
+});
+$('stage').addEventListener('pointerdown', e => { if (e.target === $('stage') || e.target.closest('.stage-bar, .chat, .placeholder')) edit(null); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !hands.holding) edit(null); });
+
 const discard = result => { result?.bitmap?.close(); result?.frames?.forEach(f => f.bitmap.close()); };
 
 // ---------- Rendering ----------
@@ -323,11 +372,13 @@ async function render() {
     if (!selected) break;
     const sticker = selected;
     const key = fullSignature(sticker);
+    const arranging = editing; // things hold still while they're being arranged
     const waitingNote = setTimeout(() => { $('facts').textContent = 'Drawing…'; }, 500);
     try {
-      const result = await call(sticker.doc.entry, 'render', fullRequest(sticker));
+      const result = await call(sticker.doc.entry, 'render', arranging === null ? fullRequest(sticker) : request(sticker));
       clearTimeout(waitingNote);
-      if (!same(sticker, selected)) { discard(result); stale = !!selected; continue; }
+      if (!same(sticker, selected) || arranging !== editing) { discard(result); stale = !!selected; continue; }
+      if (hands.holding) { discard(result); continue; } // putting it down draws again
       if (result) show(sticker, key, result);
       else { current = null; showPlaceholder('Nothing to show yet. Turn on a layer to make a sticker.'); }
     } catch (error) {
@@ -342,6 +393,7 @@ async function render() {
 function show(sticker, key, result) {
   const canvas = $('preview');
   const { width, height } = result.bitmap ?? result.frames[0].bitmap;
+  view = { places: result.places, at: result.at };
   canvas.width = width;
   canvas.height = height;
   canvas.hidden = false;
@@ -363,9 +415,16 @@ function show(sticker, key, result) {
   }
   current = { sticker, key, file: null };
   drawNotes(sticker, result);
-  $('facts').textContent = `${describe(result)}. ${result.frames ? 'Saving…' : ''}`;
-  $('download').disabled = false;
   clearTimeout(encodeTimer);
+  $('download').disabled = false;
+  const { items } = lookOf(sticker);
+  const item = editing !== null && items.find(i => i.id === editing);
+  hands.frame(item && result.places[0].find(p => p.id === editing), result.at, item?.scale, item && nameOf(item));
+  if (editing !== null) {
+    $('facts').textContent = `Drag it anywhere. Click beside it ${motionOf(sticker) ? 'to see it move' : 'when you’re done'}.`;
+    return;
+  }
+  $('facts').textContent = `${describe(result)}. ${result.frames ? 'Saving…' : ''}`;
   encodeTimer = setTimeout(() => prepare(current, result), result.frames ? 600 : 250);
 }
 
@@ -392,6 +451,8 @@ async function encode(sticker) {
 
 function showPlaceholder(text) {
   player.stop();
+  view = null;
+  hands.frame(null);
   $('preview').hidden = true;
   $('chat').hidden = true;
   $('placeholder').textContent = text;
@@ -436,6 +497,7 @@ let thumbsRunning = false;
 
 const sortable = makeSortable($('tray'), nodes => {
   order = nodes.map(node => keyOf(thumbs.find(t => t.node === node).sticker));
+  touch('order');
   drawTray();
 });
 
@@ -450,6 +512,7 @@ function moveByKey(e, sticker) {
   if (to < 0 || to >= keys.length) return;
   [keys[from], keys[to]] = [keys[to], keys[from]];
   order = keys;
+  touch('order');
   drawTray();
   thumbs[to].node.firstElementChild.focus();
   $('moved').textContent = `${fileName(sticker, '').slice(0, -1)} is now ${to + 1} of ${keys.length}`;
@@ -498,6 +561,7 @@ function drawSteps() {
 function removeSticker({ doc, root }) {
   if (root === null || stickersOf(doc).length === 1) return closeDoc(doc);
   doc.visible.split.delete(root);
+  settled();
   if (same(selected, { doc, root })) select(stickersOf(doc)[0]);
   else { drawTray(); drawLayers(); drawScope(); }
 }
@@ -536,6 +600,7 @@ async function refreshThumbs() {
 
 function select(sticker) {
   const changedDoc = selected?.doc !== sticker.doc;
+  if (!same(selected, sticker)) editing = null;
   selected = sticker;
   $('controls').inert = false;
   drawTray();
@@ -547,6 +612,7 @@ function select(sticker) {
 /** The controls that belong to the selected sticker alone. */
 function drawLook() {
   drawMotion();
+  drawDress();
   drawParty();
 }
 
@@ -582,11 +648,15 @@ function drawScope() {
   $('use-for-all').hidden = all.every(s => sameLook(s, selected));
 }
 
+/** Everything worn except words, which belong to one sticker. */
+const clothes = look => look.items.filter(i => i.kind !== 'text');
+const outfit = look => JSON.stringify(clothes(look).map(({ id, ...rest }) => rest));
+
 function sameLook(sticker, model) {
   const [a, b] = [lookOf(sticker), lookOf(model)];
   const { kind, speed } = b.motion;
   const moves = !canPlay(sticker, kind) || (a.motion.kind === kind && (!kind || a.motion.speed === speed));
-  return moves && a.wear === b.wear && a.extras.join() === b.extras.join();
+  return moves && a.tint === b.tint && a.extras.join() === b.extras.join() && outfit(a) === outfit(b);
 }
 
 $('use-for-all').addEventListener('click', () => {
@@ -595,16 +665,108 @@ $('use-for-all').addEventListener('click', () => {
   for (const sticker of all) {
     if (same(sticker, selected)) continue;
     const look = lookOf(sticker);
-    const { motion, wear, extras, beforeParty } = look;
-    look.beforeParty = from.beforeParty && (beforeParty ?? { motion: { ...motion }, wear, extras });
+    const { motion, items, extras, tint, beforeParty } = look;
+    look.beforeParty = from.beforeParty && (beforeParty ?? structuredClone({ motion, items, extras, tint }));
     if (canPlay(sticker, from.motion.kind)) look.motion = { ...from.motion };
-    look.wear = from.wear;
-    look.extras = from.extras;
+    look.items = [...clothes(from).map(item => ({ ...item, id: nextItem++ })), ...items.filter(i => i.kind === 'text')];
+    look.extras = [...from.extras];
+    look.tint = from.tint;
+    touch(sticker);
   }
   $('moved').textContent = `All ${all.length} now match ${$('scope-name').textContent}`;
   $('motion').focus(); // the button is about to go
   drawTray();
   drawScope();
+});
+
+// ---------- Dressing up ----------
+
+const newItem = kind => ({ id: nextItem++, kind, dx: 0, dy: 0, scale: 1, turn: 0 });
+let wordsColor = '#ff3d6e';
+
+$('themes').append(...Object.entries(THEMES).map(([id, { name }]) => {
+  const box = el('input', { type: 'radio', name: 'theme', value: id, checked: id === options.theme });
+  box.addEventListener('change', () => { options.theme = id; remember(); drawShelf(); if (selected) drawParty(); });
+  return el('label', {}, box, el('span', { textContent: name }));
+}));
+
+const tiles = new Map(); // finished drawings for the shelf
+function drawShelf() {
+  $('shelf').replaceChildren(...THEMES[options.theme].items.map(kind => {
+    const key = `${options.style} ${kind}`;
+    if (!tiles.has(key)) {
+      const { canvas } = craft(ITEMS[kind].parts, options.style, 120);
+      const tile = el('canvas', { width: 96, height: 96 });
+      const scale = 90 / Math.max(canvas.width, canvas.height);
+      const [w, h] = [canvas.width * scale, canvas.height * scale];
+      const ctx = tile.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 48 - w / 2, 48 - h / 2, w, h);
+      tiles.set(key, tile);
+    }
+    const { name } = ITEMS[kind];
+    const button = el('button', { type: 'button', title: name, ariaLabel: name, onclick: () => wearOrNot(kind) }, tiles.get(key));
+    button.dataset.kind = kind;
+    return button;
+  }));
+  if (selected) drawDress();
+}
+
+function drawDress() {
+  const { items } = lookOf(selected);
+  for (const button of $('shelf').children) button.setAttribute('aria-pressed', items.some(i => i.kind === button.dataset.kind));
+  const words = items.find(i => i.kind === 'text');
+  if (document.activeElement !== $('words')) $('words').value = words?.text ?? '';
+  $('words-color').value = words?.colour ?? wordsColor;
+}
+
+function dressChanged() {
+  touch(selected);
+  drawDress();
+  drawScope();
+  render();
+}
+
+function wearOrNot(kind) {
+  const { items } = lookOf(selected);
+  const worn = items.find(i => i.kind === kind);
+  if (worn) return takeOff(worn.id);
+  const item = newItem(kind);
+  // Words stay on top, or a scarf could cover them.
+  const at = items.findIndex(i => i.kind === 'text');
+  items.splice(at < 0 ? items.length : at, 0, item);
+  editing = item.id;
+  dressChanged();
+}
+
+function takeOff(id) {
+  const look = lookOf(selected);
+  look.items = look.items.filter(i => i.id !== id);
+  if (editing === id) editing = null;
+  dressChanged();
+}
+
+$('words').addEventListener('input', e => {
+  const { items } = lookOf(selected);
+  const words = items.find(i => i.kind === 'text');
+  const text = e.target.value;
+  if (!text.trim()) return words && takeOff(words.id);
+  if (words) words.text = text;
+  else items.push({ ...newItem('text'), text, colour: wordsColor });
+  editing = items.at(-1).id;
+  dressChanged();
+});
+$('words').addEventListener('keydown', e => { if (e.key === 'Enter') { e.target.blur(); edit(null); } });
+$('words-color').addEventListener('input', e => {
+  wordsColor = e.target.value;
+  const words = lookOf(selected).items.find(i => i.kind === 'text');
+  if (!words) return;
+  words.colour = wordsColor;
+  dressChanged();
+});
+document.querySelectorAll('input[name=style]').forEach(box => {
+  box.checked = box.value === options.style;
+  box.addEventListener('change', () => { options.style = box.value; drawShelf(); optionsChanged(); });
 });
 
 // ---------- Party ----------
@@ -613,32 +775,43 @@ const extras = [...document.querySelectorAll('input[name=extra]')];
 
 function drawParty() {
   const look = lookOf(selected);
-  $('wear').value = look.wear;
   extras.forEach(box => { box.checked = look.extras.includes(box.value); });
-  $('party').textContent = look.beforeParty ? 'Different party' : 'Party mode';
+  $('party').textContent = look.beforeParty ? 'Different party' : options.theme === 'party' ? 'Party mode' : `${THEMES[options.theme].name} party`;
+  $('outline-color').value = look.tint ?? options.outlineColor;
   $('party-over').hidden = !look.beforeParty;
 }
 
 function partyChanged() {
+  touch(selected);
+  editing = null;
   drawLook();
   drawSteps();
   render();
 }
 
 const PARTY_MOVES = ['wiggle', 'bounce', 'dance', 'jelly', 'peekaboo', 'spin', 'backflip', 'coin', 'zoomies', 'heartbeat', 'float'];
-const PARTY_WEAR = ['party', 'party', 'crown', 'cat', 'bunny', 'bow', 'flower', '']; // hats twice: it's a party
-const PARTY_EXTRAS = [['confetti'], ['confetti', 'rainbow'], ['hearts'], ['sparkles'], ['sparkles', 'rainbow'], ['bubbles'], ['music'], ['music', 'rainbow'], ['confetti', 'music']];
-
 /** A random pick that's different from last time. */
 const another = (list, last) => { const rest = list.filter(x => String(x) !== String(last)); return rest[Math.floor(Math.random() * rest.length)]; };
 
+/** Two or three things from the theme that don't sit in the same place, and not the same ones as last time. */
+function partyOutfit({ items }, before) {
+  const last = before.map(i => i.kind).sort().join();
+  for (;;) {
+    const mixed = [...items].sort(() => Math.random() - 0.5);
+    const picks = mixed.filter((kind, i) => mixed.findIndex(k => ITEMS[k].at === ITEMS[kind].at) === i).slice(0, 2 + Math.round(Math.random()));
+    if (picks.sort().join() !== last) return picks.map(newItem);
+  }
+}
+
 $('party').addEventListener('click', () => {
   const look = lookOf(selected);
-  look.beforeParty ??= { motion: { ...look.motion }, wear: look.wear, extras: look.extras };
+  look.beforeParty ??= structuredClone({ motion: look.motion, items: look.items, extras: look.extras, tint: look.tint });
   const keepsOwnFrames = selected.doc.frames > 1 && look.beforeParty.motion.kind === 'timeline';
   if (canMove() && !keepsOwnFrames) look.motion.kind = another(PARTY_MOVES, look.motion.kind);
-  look.wear = another(PARTY_WEAR, look.wear);
-  look.extras = another(PARTY_EXTRAS, look.extras);
+  const theme = THEMES[options.theme];
+  look.items = [...partyOutfit(theme, clothes(look)), ...look.items.filter(i => i.kind === 'text')];
+  look.extras = [...another(theme.extras, look.extras)];
+  look.tint = theme.tint ?? null;
   $('party').classList.remove('go');
   void $('party').offsetWidth; // restart the animation
   $('party').classList.add('go');
@@ -650,7 +823,6 @@ $('party-over').addEventListener('click', () => {
   partyChanged();
   $('party').focus();
 });
-$('wear').addEventListener('change', e => { lookOf(selected).wear = e.target.value; partyChanged(); });
 extras.forEach(box => box.addEventListener('change', () => {
   const look = lookOf(selected);
   look.extras = extras.filter(b => b.checked).map(b => b.value);
@@ -685,6 +857,7 @@ function drawLayers() {
 function toggle(doc, id, on) {
   const visible = doc.visible[doc.mode];
   on ? visible.add(id) : visible.delete(id);
+  editing = null;
   if (doc.mode === 'split' && doc.roots.includes(id)) {
     if (on) selected = { doc, root: id };
     else if (selected.root === id) selected = stickersOf(doc)[0] ?? selected;
@@ -707,17 +880,23 @@ $('outline').value = options.outline;
 $('outline-color').value = options.outlineColor;
 $('shadow').checked = options.shadow;
 $('outline').addEventListener('input', e => { options.outline = +e.target.value; optionsChanged(); });
-$('outline-color').addEventListener('input', e => { options.outlineColor = e.target.value; optionsChanged(); });
+$('outline-color').addEventListener('input', e => {
+  options.outlineColor = e.target.value;
+  if (selected) lookOf(selected).tint = null; // a party's own colour gives way
+  optionsChanged();
+});
 $('shadow').addEventListener('change', e => { options.shadow = e.target.checked; optionsChanged(); });
 $('target').value = options.target;
 $('target').addEventListener('change', e => {
   options.target = e.target.value;
+  editing = null;
   if (selected) { drawMotion(); drawSteps(); }
   optionsChanged();
 });
 $('clean').checked = options.clean;
 $('clean').addEventListener('change', e => { options.clean = e.target.checked; optionsChanged(); });
 optionsChanged();
+drawShelf();
 
 /** Keeps the movement for the next file and the next visit. Ones that need the file's own frames or party extras don't carry over. */
 function rememberMotion() {
@@ -728,8 +907,8 @@ function rememberMotion() {
 }
 if (![...$('motion').options].some(o => o.value === options.movement)) options.movement = '';
 
-$('motion').addEventListener('change', e => { lookOf(selected).motion.kind = e.target.value; rememberMotion(); drawMotion(); drawSteps(); render(); });
-$('speed').addEventListener('input', e => { lookOf(selected).motion.speed = +e.target.value; rememberMotion(); drawMotion(); render(); });
+$('motion').addEventListener('change', e => { lookOf(selected).motion.kind = e.target.value; editing = null; touch(selected); rememberMotion(); drawMotion(); drawSteps(); render(); });
+$('speed').addEventListener('input', e => { lookOf(selected).motion.speed = +e.target.value; editing = null; touch(selected); rememberMotion(); drawMotion(); render(); });
 
 document.querySelectorAll('input[name=mode]').forEach(input => input.addEventListener('change', () => {
   const { doc } = selected;
@@ -738,6 +917,32 @@ document.querySelectorAll('input[name=mode]').forEach(input => input.addEventLis
   select(stickersOf(doc)[0] ?? { doc, root: doc.roots[0] });
 }));
 document.querySelectorAll('input[name=chat]').forEach(input => input.addEventListener('change', () => { $('stage').dataset.chat = input.value; }));
+
+const PAPERS = ['blue', 'pink', 'mint', 'night'];
+function usePaper(paper) {
+  options.paper = PAPERS.includes(paper) ? paper : 'blue';
+  document.documentElement.dataset.paper = options.paper;
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--liner').trim();
+}
+document.querySelectorAll('input[name=paper]').forEach(box => {
+  box.checked = box.value === options.paper;
+  box.addEventListener('change', () => { usePaper(box.value); remember(); });
+});
+usePaper(options.paper);
+
+// ---------- Unsaved work ----------
+// Outline and target are remembered anyway. What would be lost is anything done to a sticker that hasn't been downloaded since.
+
+const unsaved = new Set(); // sticker keys, and 'order'
+const askFirst = e => { e.preventDefault(); e.returnValue = true; };
+const watch = () => (unsaved.size ? addEventListener : removeEventListener)('beforeunload', askFirst);
+function touch(what) { unsaved.add(typeof what === 'string' ? what : keyOf(what)); watch(); }
+function settled(...keys) {
+  keys.forEach(key => unsaved.delete(key));
+  const here = new Set(allStickers().map(keyOf));
+  for (const key of unsaved) if (!here.has(key) && !(key === 'order' && here.size > 1)) unsaved.delete(key);
+  watch();
+}
 
 // ---------- Saving ----------
 
@@ -757,7 +962,7 @@ async function busy(button, work) {
 
 $('download').addEventListener('click', () => busy($('download'), async () => {
   const file = await currentFile();
-  if (file) save(file, file.name);
+  if (file) { settled(keyOf(selected)); save(file, file.name); }
 }));
 
 $('download-all').addEventListener('click', () => busy($('download-all'), async () => {
@@ -778,6 +983,7 @@ $('download-all').addEventListener('click', () => busy($('download-all'), async 
   made = made.filter(Boolean);
   const names = numbered(made.map(file => file.name));
   const files = await Promise.all(made.map(async (file, i) => ({ name: names[i], bytes: new Uint8Array(await file.arrayBuffer()) })));
+  settled(...unsaved);
   save(zip(files), docs.length === 1 ? fileName({ doc: docs[0], root: null }, 'zip') : 'stickers.zip');
 }));
 
@@ -785,7 +991,8 @@ const canShare = (() => { try { return navigator.canShare?.({ files: [new File([
 $('share').hidden = !canShare;
 $('share').addEventListener('click', async () => {
   const file = await currentFile();
-  if (file) navigator.share({ files: [file] }).catch(() => {}); // closing the share sheet isn't an error
+  const key = keyOf(selected);
+  if (file) navigator.share({ files: [file] }).then(() => settled(key)).catch(() => {}); // closing the share sheet isn't an error
 });
 
 // ---------- Getting files in ----------

@@ -18,7 +18,10 @@ import { findBackdrop, eraseBackdrop } from '../js/backdrop.js';
 import { steps } from '../js/steps.js';
 import { TARGETS } from '../js/targets.js';
 import { arrange, numbered } from '../js/order.js';
-import { OUTFITS, EXTRAS } from '../js/party.js';
+import { EXTRAS } from '../js/party.js';
+import { ITEMS, THEMES } from '../js/accessories.js';
+import { trace, edges, both, shift } from '../js/shapes.js';
+import { wrap } from '../js/lettering.js';
 
 test('one side is always exactly 512 and the other never exceeds it', () => {
   for (const [w, h] of [[1000, 1000], [3000, 200], [200, 3000], [5, 4000], [4000, 5], [511, 512], [37, 41], [1, 1]]) {
@@ -282,8 +285,39 @@ test('every movement and every target in the menus exists', () => {
   const values = id => [...page.match(new RegExp(`<select id="${id}">([^]*?)</select>`))[1].matchAll(/value="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(values('motion').filter(v => !['timeline', 'flipbook'].includes(v)).sort(), Object.keys(MOVES).sort());
   assert.deepEqual(values('target').sort(), Object.keys(TARGETS).sort());
-  assert.deepEqual(values('wear').sort(), Object.keys(OUTFITS).sort());
   assert.deepEqual([...page.matchAll(/name="extra" value="(\w+)"/g)].map(m => m[1]).sort(), [...EXTRAS].sort());
+});
+
+test('every theme is complete, and every accessory is on a shelf and can be drawn', () => {
+  assert.deepEqual(Object.values(THEMES).flatMap(t => t.items).sort(), Object.keys(ITEMS).sort());
+  for (const { items, extras } of Object.values(THEMES)) {
+    assert.equal(items.length, 6);
+    for (const extra of extras.flat()) assert.ok(EXTRAS.includes(extra), extra);
+  }
+  for (const [id, { name, parts }] of Object.entries(ITEMS)) {
+    assert.ok(name, id);
+    const all = parts.flatMap(part => [part, ...(part.marks ?? [])]);
+    for (const { c, d } of all) {
+      assert.match(c, /^#[0-9a-f]{6}$/, id);
+      assert.ok(!/NaN|undefined/.test(d) && trace(d).every(run => run.points.length > 1 && run.points.flat().every(Number.isFinite)), `${id}: ${d}`);
+    }
+    const box = edges(parts);
+    assert.ok(box.right - box.left < 2.4 && box.bottom - box.top < 1.6, `${id} has a sensible size`);
+  }
+});
+
+test('paths can be written tightly, mirrored and moved', () => {
+  assert.deepEqual(trace('M.5-.25L1 0Z'), [{ points: [[0.5, -0.25], [1, 0]], closed: true }]);
+  assert.deepEqual(trace(both('M.5-.25L1 0'))[1].points, [[-0.5, -0.25], [-1, 0]]);
+  assert.deepEqual(trace(shift('M1 0L2 0', { x: 1, y: 1, scale: 2 }))[0].points, [[3, 1], [5, 1]]);
+});
+
+test('words are spread evenly over a few lines', () => {
+  const widthOf = text => text.length * 0.6;
+  assert.deepEqual(wrap('LOL', widthOf), ['LOL']);
+  assert.deepEqual(wrap('happy birthday', widthOf), ['happy', 'birthday']);
+  assert.ok(wrap('one two three four five six seven', widthOf).length <= 3);
+  assert.equal(wrap('  a   b ', widthOf).join(' '), 'a b');
 });
 
 test('stickers keep the chosen order, and new ones find a sensible place', () => {

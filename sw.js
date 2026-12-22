@@ -4,9 +4,9 @@ const FILES = [
   './', 'css/app.css', 'manifest.webmanifest',
   'fonts/bagel-fat-one-latin-400-normal.woff2', 'fonts/onest-latin-wght-normal.woff2',
   'img/happy.png', 'img/wink.png', 'img/shocked.png', 'img/icon-192.png', 'img/icon-512.png', 'img/icon-maskable.png', 'img/icon-apple.png',
-  'js/adjust.js', 'js/app.js', 'js/artwork.js', 'js/backdrop.js', 'js/colour.js', 'js/compositor.js', 'js/curves.js', 'js/document.js',
-  'js/drag.js', 'js/effects.js', 'js/gif.js', 'js/gradient.js', 'js/icc.js', 'js/lut.js', 'js/motion.js', 'js/order.js', 'js/party.js',
-  'js/picture.js', 'js/raster.js', 'js/sample.js', 'js/save.js', 'js/specks.js', 'js/steps.js', 'js/sticker.js', 'js/targets.js',
+  'js/accessories.js', 'js/adjust.js', 'js/app.js', 'js/artwork.js', 'js/backdrop.js', 'js/colour.js', 'js/compositor.js', 'js/craft.js', 'js/curves.js', 'js/document.js',
+  'js/drag.js', 'js/dress.js', 'js/effects.js', 'js/gif.js', 'js/gradient.js', 'js/hands.js', 'js/icc.js', 'js/lettering.js', 'js/lut.js', 'js/motion.js', 'js/order.js', 'js/party.js',
+  'js/picture.js', 'js/raster.js', 'js/sample.js', 'js/paper.js', 'js/save.js', 'js/shapes.js', 'js/specks.js', 'js/steps.js', 'js/sticker.js', 'js/targets.js',
   'js/video.js', 'js/webm.js', 'js/webp.js', 'js/worker.js', 'js/zip.js',
   'vendor/ag-psd.js',
 ];

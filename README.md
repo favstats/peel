@@ -9,12 +9,16 @@ Drop in a picture, get a sticker or emoji for Telegram, WhatsApp, Discord or Sla
 - Hides or removes plain backgrounds, trims empty space, and adds an optional outline and shadow
 - Spots stray pixels that would get an outline of their own, and cleans them up if you ask
 - Makes moving stickers from animated GIFs and WebPs, from Photoshop's frame animation, from layers used as pages of a flipbook, or by adding one of 14 ready-made movements
-- Gives every sticker its own movement and party, or shares one with all of them
-- Throws a party: hats, ears, confetti, hearts, sparkles, bubbles, music, snow and rainbow outlines
+- Dresses stickers up with 36 accessories in six themes, each drawn three ways: glossy, puffy or doodled. Drag, resize and turn them right on the preview
+- Adds words in chunky sticker lettering
+- Throws a party to match the theme, with confetti, hearts, sparkles, bubbles, music, snow, petals, bats or a rainbow outline
+- Gives every sticker its own movement and outfit, or shares one with all of them
 - Shows how large the result will look in a chat, at the press of a button
 - Remembers your outline, movement and target for next time
 - Saves files that meet each app's rules (table below)
 - Downloads a whole pack as a ZIP, numbered in the order you drag the stickers into
+- Asks before you close the page with something you haven't downloaded
+- Comes in blue, pink, mint and night
 - Works offline after the first visit, and can be installed like an app
 
 ## What it saves
@@ -56,7 +60,10 @@ Then open <http://localhost:8000>. Opening `index.html` directly won't work, bec
 | `js/colour.js`, `js/icc.js` | Blend mode maths, and converting colour profiles to sRGB |
 | `js/specks.js`, `js/backdrop.js` | Finds stray pixels and plain backgrounds |
 | `js/sticker.js` | Outline, shadow and layout |
-| `js/motion.js`, `js/party.js` | Movements, and the hats and confetti |
+| `js/motion.js`, `js/party.js` | Movements, and the confetti |
+| `js/accessories.js`, `js/shapes.js` | The accessories and themes, as plain shapes |
+| `js/craft.js`, `js/lettering.js` | Draws those shapes and words as glossy, puffy or doodled |
+| `js/dress.js`, `js/hands.js` | Finds where things go on a sticker, and moves them by hand |
 | `js/targets.js`, `js/save.js` | Each app's rules, and fitting a file to them |
 | `js/video.js`, `js/webm.js` | Encodes VP9 with transparency and writes the WebM file |
 | `js/webp.js`, `js/gif.js` | Writes WebP (Safari can't by itself) and GIF |
@@ -74,6 +81,8 @@ When nothing is hidden, Peel uses the picture Photoshop saved in the file, so it
 - Moving stickers can't use Photoshop's video timeline (keyframes), only frame animation.
 - Lab, Duotone and Multichannel files need converting to RGB.
 - Needs a browser from about 2024 or later: Safari 16.4, Chrome 105, Firefox 121. Moving stickers need one that can encode VP9 video, and Peel says so if yours can't.
+
+To add an accessory, describe its shapes in `js/accessories.js` and put it in a theme. `card.png` is the picture shown when someone shares the link.
 
 Run the tests with `npm test`. New files must be listed in `sw.js` to work offline; a test checks that.
 

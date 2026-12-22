@@ -4,6 +4,9 @@ import { finishStill, finishFrames, finishMove, speedOf, MOVES } from './motion.
 import { saveStill, saveMoving, abilities } from './save.js';
 import { TARGETS } from './targets.js';
 import { FPS } from './steps.js';
+import { fontReady } from './lettering.js';
+import { held } from './dress.js';
+import { outlined, joined } from './sticker.js';
 
 const documents = new Map();
 let lastMoving = null; // finished frames of the newest moving sticker, so saving doesn't redraw them
@@ -53,21 +56,39 @@ const handlers = {
     const goal = TARGETS[target];
     const { as } = motion ? goal.moving : goal.still;
     options = { ...options, square: goal.square, shadow: options.shadow && as !== 'gif' }; // GIFs can't have half see-through pixels
+    if (options.items.some(i => i.kind === 'text')) await fontReady();
     if (motion) {
       const it = await moving({ doc, root, visible, options, motion });
       if (!it) return { result: null };
       const info = sized(it.info, goal);
       if (encode) return { result: { ...info, ...(await saveMoving(it.made, goal)) } };
-      const frames = await Promise.all(it.made.frames.map(async ({ canvas, hold }) => ({ hold, bitmap: await createImageBitmap(canvas) })));
-      return { result: { ...info, frames, fps: FPS }, transfer: frames.map(f => f.bitmap) };
+      const frames = await Promise.all(it.made.frames.map(async ({ canvas, hold, art, at }) => ({ hold, art, at, bitmap: await createImageBitmap(canvas) })));
+      return { result: { ...info, frames, places: it.made.places, fps: FPS }, transfer: frames.map(f => f.bitmap) };
     }
     const art = documents.get(doc)?.art(root, new Set(visible), options);
     if (!art) return { result: null };
-    const canvas = finishStill(art.canvas, options);
+    const { canvas, at, places } = finishStill(art.canvas, options);
     const info = sized(about(art, canvas), goal);
     if (encode) return { result: { ...info, ...(await saveStill(canvas, goal)) } };
     const bitmap = canvas.transferToImageBitmap();
-    return { result: { ...info, bitmap }, transfer: [bitmap] };
+    return { result: { ...info, bitmap, at, places: [places] }, transfer: [bitmap] };
+  },
+  /** The sticker without one of its items, and that item by itself with an outline of its own, ready to be dragged. */
+  async lift({ doc, root, visible, options, target, id }) {
+    const goal = TARGETS[target];
+    options = { ...options, square: goal.square, shadow: options.shadow && goal.still.as !== 'gif' };
+    const item = options.items.find(i => i.id === id);
+    if (item?.kind === 'text') await fontReady();
+    const art = item && documents.get(doc)?.art(root, new Set(visible), options);
+    if (!art) return { result: null };
+    const { canvas, at, places } = finishStill(art.canvas, options, id);
+    const place = places.find(p => p.id === id);
+    const piece = held(item, options.style, options.outlineColor, place, at[0]);
+    const margin = Math.max(6, options.outline) + 4;
+    const box = { width: piece.w + margin * 2, height: piece.h + margin * 2, x: margin, y: margin, w: piece.w, h: piece.h };
+    const sticker = joined(outlined(piece.canvas, box, { outline: Math.max(6, options.outline), outlineColor: options.outlineColor }, 2));
+    const [base, top] = [canvas.transferToImageBitmap(), sticker.transferToImageBitmap()];
+    return { result: { base, piece: top, margin, at, place }, transfer: [base, top] };
   },
 };
 

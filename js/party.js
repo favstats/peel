@@ -1,5 +1,4 @@
-// The silly bits: things to wear, and things that float about.
-import { makeCanvas } from './raster.js';
+// Things that float about a sticker: confetti, hearts, bats and so on.
 
 const TAU = Math.PI * 2;
 const PARTY = ['#ff4d6d', '#ffb703', '#3ddc97', '#4cc9f0', '#9b5de5', '#ff8fab'];
@@ -14,8 +13,6 @@ function dice(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-// ---------- Things that float about ----------
 
 const heart = (ctx, r) => {
   ctx.beginPath();
@@ -145,6 +142,48 @@ const SPRINKLES = {
       ctx.fill();
     },
   },
+  bats: {
+    count: 9,
+    draw(ctx, p, t, w, h) {
+      const flap = Math.sin(TAU * (t * 4 * p.beats + p.d));
+      const r = 20 + p.b * 16;
+      ctx.translate((0.06 + p.a * 0.88) * w + sway(p, t, w * 0.05), (0.05 + p.c * 0.8) * h + Math.sin(TAU * (t + p.d)) * h * 0.035);
+      ctx.rotate(sway(p, t, 0.18));
+      ctx.fillStyle = p.i % 2 ? '#3b2a5c' : '#5a3f8c';
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.28);
+      for (const s of [1, -1]) {
+        const tip = [s * r * 1.35, -r * (0.35 + 0.5 * flap)];
+        const back = () => ctx.quadraticCurveTo(s * r * 0.95, r * 0.02, s * r * 0.75, r * (0.3 - 0.15 * flap));
+        if (s > 0) { ctx.lineTo(r * 0.2, -r * 0.5); ctx.lineTo(r * 0.28, -r * 0.2); ctx.quadraticCurveTo(r * 0.8, -r * (0.35 + 0.6 * flap), ...tip); back(); ctx.quadraticCurveTo(r * 0.4, r * 0.05, 0, r * 0.45); }
+        else { ctx.quadraticCurveTo(-r * 0.4, r * 0.05, -r * 0.75, r * (0.3 - 0.15 * flap)); ctx.quadraticCurveTo(-r * 0.95, r * 0.02, ...tip); ctx.quadraticCurveTo(-r * 0.8, -r * (0.35 + 0.6 * flap), -r * 0.28, -r * 0.2); ctx.lineTo(-r * 0.2, -r * 0.5); }
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+    },
+  },
+  petals: {
+    count: 16,
+    draw(ctx, p, t, w, h) {
+      const fall = wrap(p.b + t);
+      ctx.translate(p.a * w + sway(p, t, w * 0.07), fall * (h + 60) - 30);
+      ctx.rotate(TAU * p.c + sway(p, t, 1));
+      ctx.scale(1, 0.55 + 0.4 * Math.cos(TAU * (p.d + t * p.beats)));
+      const r = 13 + p.d * 7;
+      ctx.beginPath();
+      ctx.moveTo(0, r);
+      ctx.bezierCurveTo(-r * 1.1, r * 0.2, -r * 0.8, -r, -r * 0.12, -r * 0.8);
+      ctx.lineTo(0, -r * 0.55);
+      ctx.lineTo(r * 0.12, -r * 0.8);
+      ctx.bezierCurveTo(r * 0.8, -r, r * 1.1, r * 0.2, 0, r);
+      ctx.fillStyle = ['#ffb3cf', '#ff9ec2', '#ffd3e2'][p.i % 3];
+      ctx.fill();
+    },
+  },
 };
 
 export const EXTRAS = [...Object.keys(SPRINKLES), 'rainbow'];
@@ -163,150 +202,5 @@ export function sprinkle(ctx, extras, t, w, h, front) {
       draw(ctx, p, t, w, h);
       ctx.restore();
     }
-  });
-}
-
-// ---------- Things to wear ----------
-// Drawn on a grid where the head is 1 wide, (0, 0) is where the hat sits, and up is negative.
-
-const fill = (ctx, colour, path) => { ctx.fillStyle = colour; ctx.beginPath(); path(); ctx.fill(); };
-const round = (ctx, colour, x, y, r) => fill(ctx, colour, () => ctx.arc(x, y, r, 0, TAU));
-
-function ear(ctx, side, outer, inner, tall) {
-  ctx.save();
-  ctx.scale(side, 1);
-  const shape = k => {
-    if (tall) ctx.ellipse(0, -0.42, 0.15 * k, 0.5 * k, 0, 0, TAU);
-    else { ctx.moveTo(-0.22 * k, 0.12); ctx.quadraticCurveTo(-0.06 * k, -0.34 * k, 0.1 * k, -0.4 * k); ctx.quadraticCurveTo(0.25 * k, -0.2 * k, 0.24 * k, 0.12); }
-  };
-  fill(ctx, outer, () => shape(1));
-  fill(ctx, inner, () => shape(0.58));
-  ctx.restore();
-}
-
-export const OUTFITS = {
-  party: {
-    tall: 1.05,
-    draw(ctx) {
-      const cone = () => { ctx.moveTo(-0.33, 0.05); ctx.lineTo(0, -0.82); ctx.lineTo(0.33, 0.05); ctx.quadraticCurveTo(0, 0.16, -0.33, 0.05); };
-      fill(ctx, '#9b5de5', cone);
-      ctx.save();
-      ctx.beginPath(); cone(); ctx.clip();
-      ctx.lineWidth = 0.1;
-      ['#ffb703', '#4cc9f0', '#ff8fab'].forEach((c, i) => { ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(-0.5, -0.02 - i * 0.24); ctx.lineTo(0.5, -0.22 - i * 0.24); ctx.stroke(); });
-      ctx.restore();
-      for (const [x, y] of [[0, -0.86], [-0.08, -0.8], [0.08, -0.8], [-0.05, -0.93], [0.06, -0.92]]) round(ctx, '#ffd84d', x, y, 0.075);
-    },
-  },
-  santa: {
-    tall: 0.85,
-    draw(ctx) {
-      fill(ctx, '#e63946', () => { ctx.moveTo(-0.4, 0); ctx.quadraticCurveTo(-0.3, -0.66, 0.14, -0.64); ctx.quadraticCurveTo(0.5, -0.58, 0.6, -0.16); ctx.quadraticCurveTo(0.42, -0.36, 0.34, -0.3); ctx.lineTo(0.4, 0); });
-      fill(ctx, '#c52233', () => { ctx.moveTo(0.34, -0.3); ctx.quadraticCurveTo(0.24, -0.36, 0.16, -0.46); ctx.quadraticCurveTo(0.24, -0.2, 0.3, 0); ctx.lineTo(0.4, 0); });
-      round(ctx, '#ffffff', 0.6, -0.12, 0.11);
-      ctx.strokeStyle = '#ffffff'; ctx.lineCap = 'round'; ctx.lineWidth = 0.19;
-      ctx.beginPath(); ctx.moveTo(-0.38, 0.02); ctx.quadraticCurveTo(0, 0.1, 0.38, 0.02); ctx.stroke();
-      ctx.strokeStyle = '#dbe7f3'; ctx.lineWidth = 0.03;
-      ctx.beginPath(); ctx.moveTo(-0.34, 0.08); ctx.quadraticCurveTo(0, 0.16, 0.34, 0.08); ctx.stroke();
-    },
-  },
-  crown: {
-    tall: 0.62,
-    draw(ctx) {
-      fill(ctx, '#ffc42e', () => { ctx.moveTo(-0.38, 0.06); ctx.lineTo(-0.42, -0.36); ctx.lineTo(-0.2, -0.16); ctx.lineTo(0, -0.48); ctx.lineTo(0.2, -0.16); ctx.lineTo(0.42, -0.36); ctx.lineTo(0.38, 0.06); ctx.quadraticCurveTo(0, 0.14, -0.38, 0.06); });
-      fill(ctx, '#f0a10b', () => { ctx.moveTo(-0.385, -0.02); ctx.quadraticCurveTo(0, 0.06, 0.385, -0.02); ctx.lineTo(0.38, 0.06); ctx.quadraticCurveTo(0, 0.14, -0.38, 0.06); });
-      for (const [x, y, c] of [[-0.42, -0.38, '#ff4d6d'], [0, -0.5, '#4cc9f0'], [0.42, -0.38, '#ff4d6d'], [0, -0.1, '#ff4d6d'], [-0.21, -0.06, '#4cc9f0'], [0.21, -0.06, '#4cc9f0']]) round(ctx, c, x, y, 0.055);
-    },
-  },
-  cat: { tall: 0.5, pair: 0.62, behind: true, draw(ctx, side) { ear(ctx, side, '#4b3f52', '#ff9ecb', false); } },
-  bunny: { tall: 1, pair: 0.36, behind: true, draw(ctx, side) { ear(ctx, side, '#ffffff', '#ffb8d2', true); } },
-  bow: {
-    tall: 0.4, aside: 0.5,
-    draw(ctx) {
-      for (const s of [-1, 1]) {
-        ctx.save(); ctx.scale(s, 1);
-        fill(ctx, '#ff5d8f', () => { ctx.moveTo(0, 0); ctx.bezierCurveTo(0.12, -0.26, 0.42, -0.32, 0.4, -0.02); ctx.bezierCurveTo(0.42, 0.26, 0.12, 0.2, 0, 0); });
-        fill(ctx, '#e23e74', () => { ctx.moveTo(0.02, 0); ctx.bezierCurveTo(0.14, -0.08, 0.24, -0.08, 0.28, -0.02); ctx.bezierCurveTo(0.22, 0.06, 0.12, 0.06, 0.02, 0); });
-        ctx.restore();
-      }
-      round(ctx, '#ff8fb3', 0, 0, 0.1);
-    },
-  },
-  flower: {
-    tall: 0.35, aside: 0.45,
-    draw(ctx) {
-      for (let i = 0; i < 6; i++) round(ctx, i % 2 ? '#ffffff' : '#fff0f6', Math.cos((i * TAU) / 6) * 0.17, Math.sin((i * TAU) / 6) * 0.17, 0.125);
-      round(ctx, '#ffc42e', 0, 0, 0.115);
-    },
-  },
-};
-
-/** Finds the top of the head: the outline's height above the middle, and which way it leans there. */
-function headOf(canvas) {
-  const { width: w, height: h } = canvas;
-  const { data } = canvas.getContext('2d').getImageData(0, 0, w, h);
-  const tops = new Float32Array(w).fill(h);
-  let sum = 0;
-  let mass = 0;
-  let first = h;
-  for (let y = 0; y < h; y++) {
-    if (y > first + (h - first) * 0.5) break;
-    for (let x = 0; x < w; x++) {
-      if (data[(y * w + x) * 4 + 3] < 128) continue;
-      if (first === h) first = y;
-      if (tops[x] === h) tops[x] = y;
-      sum += x;
-      mass++;
-    }
-  }
-  if (!mass) return null;
-  /** Typical top around a point, so a hair, an ear or a stem doesn't lift the hat. */
-  const topAt = (at, reach) => {
-    const near = [];
-    for (let x = Math.max(0, Math.round(at - reach)); x <= Math.min(w - 1, at + reach); x++) if (tops[x] < h) near.push(tops[x]);
-    return near.length ? near.sort((a, b) => a - b)[near.length >> 1] : null;
-  };
-  return { x: sum / mass, topAt, width: mass / (h - first) / 0.5 };
-}
-
-/** Puts something on every frame's head. All frames stay the same size, with room added where needed. */
-export function dress(canvases, outfit) {
-  const wear = OUTFITS[outfit];
-  if (!wear) return canvases;
-  const { width: w, height: h } = canvases[0];
-  const heads = canvases.map(headOf);
-  const width = heads.find(Boolean)?.width ?? w;
-  // Wide drawings are mostly head. Tall ones have it on a narrow body, which a hat should cover.
-  const size = Math.min(h * 0.55, width * Math.max(0.6, Math.min(0.95, 0.42 + (0.14 * h) / w))) * (wear.aside ? 0.78 : 1);
-  const plans = heads.map(head => {
-    if (!head) return [];
-    const spots = wear.pair ? [-1, 1].map(s => [head.x + s * Math.min(wear.pair * size, width * 0.36), s]) : [[head.x + (wear.aside ?? 0) * size, 1]];
-    return spots.map(([x, side]) => {
-      const y = head.topAt(x, size * (wear.pair || wear.aside ? 0.12 : 0.36)) ?? head.topAt(head.x, w) ?? 0;
-      const before = head.topAt(x - size * 0.35, size * 0.12) ?? y;
-      const after = head.topAt(x + size * 0.35, size * 0.12) ?? y;
-      const lean = Math.max(-0.45, Math.min(0.45, Math.atan2(after - before, size * 0.7)));
-      return { x, y: y + size * (wear.behind ? 0.06 : wear.aside ? 0.08 : 0.04), lean: wear.pair ? lean * 0.6 : wear.aside ? lean * 0.5 + 0.2 : lean * 0.7 - 0.06, side };
-    });
-  });
-  const all = plans.flat();
-  if (!all.length) return canvases;
-  const above = Math.max(0, Math.ceil(Math.max(...all.map(p => size * (wear.tall + 0.08) - p.y))));
-  const left = Math.max(0, Math.ceil(Math.max(...all.map(p => size * 0.72 - p.x))));
-  const right = Math.max(0, Math.ceil(Math.max(...all.map(p => p.x + size * 0.72 - w))));
-  return canvases.map((canvas, i) => {
-    const ctx = makeCanvas(w + left + right, h + above, true);
-    const put = () => plans[i].forEach(({ x, y, lean, side }) => {
-      ctx.save();
-      ctx.translate(x + left, y + above);
-      ctx.rotate(lean);
-      ctx.scale(size, size);
-      wear.draw(ctx, side);
-      ctx.restore();
-    });
-    if (wear.behind) put();
-    ctx.drawImage(canvas, left, above);
-    if (!wear.behind) put();
-    return ctx.canvas;
   });
 }

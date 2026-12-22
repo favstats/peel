@@ -1,7 +1,8 @@
 // Puts a sticker together: artwork, outfit, outline, shadow, floating extras, and how it all moves.
 import { makeCanvas } from './raster.js';
 import { fitSticker, outlined, joined, castShadow } from './sticker.js';
-import { sprinkle, floats, dress } from './party.js';
+import { sprinkle, floats } from './party.js';
+import { dress } from './dress.js';
 import { FPS } from './steps.js';
 
 export const MAX_TICKS = 89; // just under Telegram's limit of 3 seconds
@@ -185,34 +186,38 @@ function assemble(arts, loop, options, { still = false, window = null } = {}) {
     ctx.drawImage(body, -margin, -margin, body.width / zoom, body.height / zoom);
     ctx.restore();
     if (busy) sprinkle(ctx, look.extras, t, fit.width, fit.height, true);
-    frames.push({ canvas: ctx.canvas, hold: 1 });
+    // `at` takes a point on the artwork to its place on the sheet, which is how the page finds what was clicked.
+    frames.push({ canvas: ctx.canvas, hold: 1, art: now.art, at: [a * sx, b * sx, c * sy, d * sy, fit.x + (e - box.left) * sx, fit.y + (f - box.top) * sy] });
   });
   return { width: fit.width, height: fit.height, frames };
 }
 
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 
-/** One still sticker. */
-export function finishStill(art, options) {
-  const made = assemble(dress([art], options.wear), [{ art: 0, pose: IDENTITY }], options, { still: true });
-  return made.frames[0].canvas;
+/** One still sticker. `lifted` leaves an item out while someone is moving it. */
+export function finishStill(art, options, lifted = null) {
+  const { arts, places } = dress([art], options, lifted);
+  const { frames: [{ canvas, at }] } = assemble(arts, [{ art: 0, pose: IDENTITY }], options, { still: true });
+  return { canvas, at, places: places[0] };
 }
 
 /** Frames from the file itself. */
 export function finishFrames({ frames, delays }, options, speed) {
   const order = timing(delays ?? frames.map(() => 1 / 8), speed);
   const loop = stretch(order.map(art => ({ art, pose: IDENTITY })), floats(options.extras).length);
-  return assemble(dress(frames, options.wear), loop, options);
+  const { arts, places } = dress(frames, options);
+  return { ...assemble(arts, loop, options), places };
 }
 
 /** Moves still artwork around. */
 export function finishMove(still, move, options, speed) {
-  const [art] = dress([still], options.wear);
+  const { arts: [art], places } = dress([still], options);
   const { width: w, height: h } = art;
   const { seconds, pivot, at, window } = MOVES[move];
   const ticks = Math.min(MAX_TICKS, Math.max(6, Math.round((seconds / speed) * FPS)));
   const loop = Array.from({ length: ticks }, (_, i) => ({ art: 0, pose: move === 'hold' ? IDENTITY : matrix(at(i / ticks), pivot, w, h) }));
-  return assemble([art], stretch(loop, floats(options.extras).length), options, {
-    window: window && { left: 0, right: w, top: -h * 0.12, bottom: h },
-  });
+  return {
+    ...assemble([art], stretch(loop, floats(options.extras).length), options, { window: window && { left: 0, right: w, top: -h * 0.12, bottom: h } }),
+    places,
+  };
 }
