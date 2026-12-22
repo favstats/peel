@@ -5,7 +5,7 @@ import { ITEMS } from './accessories.js';
 import { lettering } from './lettering.js';
 
 /**
- * An item is { id, kind, dx, dy, scale, turn }, plus `text` and `colour` for lettering.
+ * An item is { id, kind, dx, dy, scale, turn, how }, plus `text` and `colour` for lettering. `how` is its own movement, see puppet.js.
  * dx and dy say how far it was moved from its own spot, in head widths, so it still follows a head that moves.
  */
 
@@ -89,7 +89,7 @@ function trim({ canvas, box }, k) {
 
 const made = new Map();
 /** The finished drawing, kept so that moving something doesn't mean drawing it again. */
-export function pieceFor(item, style, edge, size) {
+function pieceFor(item, style, edge, size) {
   const k = [64, 128, 256, 512].find(n => n >= size * 0.8) ?? 512;
   const key = JSON.stringify([item.kind, item.text, item.colour, item.text ? edge : 0, style, k]);
   if (!made.has(key)) {
@@ -125,18 +125,18 @@ function roomyEnough(arts) {
 }
 
 /**
- * Dresses every frame. All frames stay the same size, with room added where needed.
- * @param lifted  id of an item to leave out while it's in someone's hand. The room it takes stays.
- * @returns { arts, places } where places[frame] lists { id, x, y, w, h, turn, unit } in pixels of the new artwork
+ * Decides where everything goes on every picture of the artwork.
+ * @returns { arts, worn } where worn[picture] lists { item, piece, place, behind }, and place is { id, x, y, w, h, turn, unit } in pixels of the artwork
  */
-export function dress(arts, { items = [], style = 'glossy', outlineColor = '#ffffff' }, lifted = null) {
+export function arrangeItems(arts, { items = [], style = 'glossy', outlineColor = '#ffffff' }) {
   const wanted = items.filter(known);
-  if (!wanted.length) return { arts, places: arts.map(() => []) };
+  const nothing = () => ({ arts, worn: arts.map(() => []) });
+  if (!wanted.length) return nothing();
   arts = roomyEnough(arts);
   const { width: w, height: h } = arts[0];
   const heads = arts.map(headOf);
   const model = heads.find(Boolean);
-  if (!model) return { arts, places: arts.map(() => []) };
+  if (!model) return nothing();
   const size = unitFor(model, w, h);
   const worn = heads.map(head => (head ? wanted : []).map(item => {
     const spot = spotFor(ITEMS[item.kind]?.at, head, size, w, h);
@@ -153,8 +153,19 @@ export function dress(arts, { items = [], style = 'glossy', outlineColor = '#fff
       x: within(spot.x + cx * cos - cy * sin + item.dx * spot.unit, w), y: within(spot.y + cx * sin + cy * cos + item.dy * spot.unit, h),
       w: (box.right - box.left) * across, h: (box.bottom - box.top) * across,
     };
-    return { piece, place, behind: isBehind(item) };
+    return { item, piece, place, behind: isBehind(item) };
   }));
+  return { arts, worn };
+}
+
+/**
+ * Dresses every frame. All frames stay the same size, with room added where needed.
+ * @returns { arts, places, seat } where places[frame] lists where items are in pixels of the new artwork, and seat where the old artwork is on it
+ */
+export function dress(bare, options) {
+  const { arts, worn } = arrangeItems(bare, options);
+  const { width: w, height: h } = arts[0];
+  if (!worn.some(list => list.length)) return { arts, places: worn, seat: { x: 0, y: 0, w, h } };
   const room = { left: 0, top: 0, right: w, bottom: h };
   for (const { place: { x, y, w: pw, h: ph, turn } } of worn.flat()) {
     const [rx, ry] = [(Math.abs(Math.cos(turn)) * pw + Math.abs(Math.sin(turn)) * ph) / 2, (Math.abs(Math.sin(turn)) * pw + Math.abs(Math.cos(turn)) * ph) / 2];
@@ -163,9 +174,9 @@ export function dress(arts, { items = [], style = 'glossy', outlineColor = '#fff
   }
   const [left, top] = [Math.ceil(-room.left), Math.ceil(-room.top)];
   const [W, H] = [left + Math.ceil(room.right), top + Math.ceil(room.bottom)];
-  const compose = (i, skip) => {
+  const compose = i => {
     const ctx = makeCanvas(W, H, true);
-    const put = back => worn[i].forEach(one => { if (one.behind === back && one.place.id !== skip) draw(ctx, one); });
+    const put = back => worn[i].forEach(one => { if (one.behind === back) draw(ctx, one); });
     ctx.translate(left, top);
     put(true);
     ctx.drawImage(arts[i], 0, 0);
@@ -175,24 +186,18 @@ export function dress(arts, { items = [], style = 'glossy', outlineColor = '#fff
   };
   // Trim the empty corners of turned pieces, going by all frames and everything worn.
   const area = { left: W, top: H, right: 0, bottom: 0 };
-  const full = arts.map((_, i) => compose(i, null));
+  const full = arts.map((_, i) => compose(i));
   for (const ctx of full) {
     const b = alphaBounds(ctx.getImageData(0, 0, W, H).data, W, H);
     if (!b) continue;
     area.left = Math.min(area.left, b.left); area.right = Math.max(area.right, b.right);
     area.top = Math.min(area.top, b.top); area.bottom = Math.max(area.bottom, b.bottom);
   }
-  const trimmed = (lifted === null ? full : arts.map((_, i) => compose(i, lifted))).map(ctx => {
+  const trimmed = full.map(ctx => {
     const out = makeCanvas(area.right - area.left, area.bottom - area.top, true);
     out.drawImage(ctx.canvas, -area.left, -area.top);
     return out.canvas;
   });
   const places = worn.map(list => list.map(({ place }) => ({ ...place, x: place.x + left - area.left, y: place.y + top - area.top })));
-  return { arts: trimmed, places };
-}
-
-/** The item someone is holding, by itself. */
-export function held(item, style, edge, place, scale) {
-  const { canvas } = pieceFor(item, style, edge, place.w * scale);
-  return { canvas, w: place.w * scale, h: place.h * scale };
+  return { arts: trimmed, places, seat: { x: left - area.left, y: top - area.top, w, h } };
 }

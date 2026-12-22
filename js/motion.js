@@ -2,7 +2,10 @@
 import { makeCanvas } from './raster.js';
 import { fitSticker, outlined, joined, castShadow } from './sticker.js';
 import { sprinkle, floats } from './party.js';
-import { dress } from './dress.js';
+import { dress, arrangeItems } from './dress.js';
+import { ITEMS } from './accessories.js';
+import { drawPuppet, isLocal, pose as matrix, rim, spotsAt, seatOf, both, apply, IDENTITY, ITEM_MOVES } from './puppet.js';
+import { shove } from './bend.js';
 import { FPS } from './steps.js';
 
 export const MAX_TICKS = 89; // just under Telegram's limit of 3 seconds
@@ -81,34 +84,6 @@ export function timing(delays, speed = 1) {
 export function stretch(loop, busy) {
   const times = busy ? Math.max(1, Math.min(Math.ceil(EXTRAS_TICKS / loop.length), Math.floor(MAX_TICKS / loop.length))) : 1;
   return Array.from({ length: times }, () => loop).flat();
-}
-
-const matrix = ({ turn = 0, size = 1, squash = 0, wide = 1, x = 0, y = 0 }, [px, py], w, h) => {
-  // Never quite edge-on: a picture with no width at all can't be drawn.
-  const sx = size * (1 + squash) * (Math.abs(wide) < 0.03 ? 0.03 : wide);
-  const sy = size * (1 - squash);
-  const cos = Math.cos(turn);
-  const sin = Math.sin(turn);
-  const [a, b, c, d] = [cos * sx, sin * sx, -sin * sy, cos * sy];
-  const cx = px * w;
-  const cy = py * h;
-  return [a, b, c, d, cx + x * w - a * cx - c * cy, cy + y * h - b * cx - d * cy];
-};
-
-/** Outermost visible points: the first and last pixel of every row. */
-function rim(art) {
-  const { width: w, height: h } = art;
-  const { data } = art.getContext('2d').getImageData(0, 0, w, h);
-  const points = [];
-  for (let y = 0; y < h; y++) {
-    let from = 0;
-    let to = w - 1;
-    while (from < w && data[(y * w + from) * 4 + 3] <= 4) from++;
-    if (from === w) continue;
-    while (data[(y * w + to) * 4 + 3] <= 4) to--;
-    points.push([from, y], [to + 1, y], [from, y + 1], [to + 1, y + 1]);
-  }
-  return points;
 }
 
 /** Room for every pose, so nothing is cut off at any point in the loop. */
@@ -192,32 +167,158 @@ function assemble(arts, loop, options, { still = false, window = null } = {}) {
   return { width: fit.width, height: fit.height, frames };
 }
 
-const IDENTITY = [1, 0, 0, 1, 0, 0];
-
-/** One still sticker. `lifted` leaves an item out while someone is moving it. */
-export function finishStill(art, options, lifted = null) {
-  const { arts, places } = dress([art], options, lifted);
+/** One still sticker. */
+export function finishStill(art, options) {
+  const { arts, places, seat } = dress([art], options);
   const { frames: [{ canvas, at }] } = assemble(arts, [{ art: 0, pose: IDENTITY }], options, { still: true });
-  return { canvas, at, places: places[0] };
+  return { canvas, at, places, seat };
 }
 
 /** Frames from the file itself. */
 export function finishFrames({ frames, delays }, options, speed) {
   const order = timing(delays ?? frames.map(() => 1 / 8), speed);
-  const loop = stretch(order.map(art => ({ art, pose: IDENTITY })), floats(options.extras).length);
-  const { arts, places } = dress(frames, options);
-  return { ...assemble(arts, loop, options), places };
+  const loop = stretch(order.map(art => ({ art, t: 0 })), floats(options.extras).length || isLocal(options));
+  return finishLoop(frames, loop, 'hold', options, speed);
 }
 
 /** Moves still artwork around. */
 export function finishMove(still, move, options, speed) {
-  const { arts: [art], places } = dress([still], options);
-  const { width: w, height: h } = art;
-  const { seconds, pivot, at, window } = MOVES[move];
-  const ticks = Math.min(MAX_TICKS, Math.max(6, Math.round((seconds / speed) * FPS)));
-  const loop = Array.from({ length: ticks }, (_, i) => ({ art: 0, pose: move === 'hold' ? IDENTITY : matrix(at(i / ticks), pivot, w, h) }));
-  return {
-    ...assemble([art], stretch(loop, floats(options.extras).length), options, { window: window && { left: 0, right: w, top: -h * 0.12, bottom: h } }),
-    places,
+  const ticks = Math.min(MAX_TICKS, Math.max(6, Math.round((MOVES[move].seconds / speed) * FPS)));
+  const loop = Array.from({ length: ticks }, (_, i) => ({ art: 0, t: i / ticks }));
+  return finishLoop([still], stretch(loop, floats(options.extras).length || isLocal(options)), move, options, speed);
+}
+
+function finishLoop(bare, loop, move, options, speed) {
+  const { pivot, at, window } = MOVES[move];
+  const posed = (w, h) => loop.map(({ art, t }) => ({ art, pose: move === 'hold' ? IDENTITY : matrix(at(t), pivot, w, h) }));
+  const frameFor = (w, h) => window && { left: 0, right: w, top: -h * 0.12, bottom: h };
+  if (isLocal(options)) return assemblePuppet(bare, posed, frameFor, options, speed);
+  const { arts, places, seat } = dress(bare, options);
+  const { width: w, height: h } = arts[0];
+  // Repeats share their poses, so that a loop that's played twice is only drawn once.
+  const poses = new Map();
+  const steps = posed(w, h).map(({ art, pose }) => { const key = pose.join(); if (!poses.has(key)) poses.set(key, pose); return { art, pose: poses.get(key) }; });
+  return { ...assemble(arts, steps, options, { window: frameFor(w, h) }), places, seat };
+}
+
+// ---------- Stickers with parts that move by themselves ----------
+
+const grow = (box, x, y) => {
+  if (x < box.left) box.left = x;
+  if (x > box.right) box.right = x;
+  if (y < box.top) box.top = y;
+  if (y > box.bottom) box.bottom = y;
+};
+const nowhere = () => ({ left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+
+/** The pieces of a sticker, drawn at the size they'll have on the sheet, each with an outline of its own. Together those make one outline. */
+function cutOut(arts, worn, fit, options, look, used, zoom) {
+  const { width: w, height: h } = arts[0];
+  const { scale } = fit;
+  const margin = Math.ceil(look.outline) + 2;
+  const layers = (art, aw, ah) => {
+    const { body, backing } = outlined(art, { width: aw + margin * 2, height: ah + margin * 2, x: margin, y: margin, w: aw, h: ah }, look, zoom, zoom < 2);
+    return { body: { image: body }, backing: backing && { image: backing } };
   };
+  const first = worn.find(list => list.length) ?? [];
+  return {
+    ...fit, margin, zoom, look, size: { w, h }, parts: options.parts ?? [],
+    bodies: arts.map((art, i) => (used.has(i) ? layers(art, w * scale, h * scale) : null)),
+    items: first.map(({ item, piece, place, behind }, i) => ({
+      id: item.id, how: item.how, at: ITEMS[item.kind]?.at, behind, margin, w: place.w * scale, h: place.h * scale,
+      places: worn.map(list => list[i]?.place),
+      ...layers(piece.canvas, place.w * scale, place.h * scale),
+    })),
+  };
+}
+
+const lookOf = options => {
+  const rainbow = options.extras?.includes('rainbow') ?? false;
+  return { ...options, rainbow, outline: rainbow ? Math.max(options.outline, 8) : options.outline };
+};
+
+/** Sheet size and place for artwork that fills `box`, in pixels of the artwork. */
+function layOut(box, look, still) {
+  const fit = fitSticker(box.right - box.left, box.bottom - box.top, { ...look, even: !still });
+  const scale = Math.min(fit.w / (box.right - box.left), fit.h / (box.bottom - box.top));
+  return { width: fit.width, height: fit.height, scale, x: Math.round(fit.x - box.left * scale), y: Math.round(fit.y - box.top * scale) };
+}
+
+/** Everything visible at rest. */
+function restingBox(arts, worn) {
+  const box = { left: 0, top: 0, right: arts[0].width, bottom: arts[0].height };
+  const still = () => 0;
+  for (const { item, place, piece } of worn.flat()) {
+    const seat = seatOf({ ...item, how: '' }, place, [], still);
+    for (const [x, y] of rim(piece.canvas, 8)) grow(box, ...apply(seat, (x / piece.canvas.width) * place.w, (y / piece.canvas.height) * place.h));
+  }
+  return box;
+}
+
+/** The pieces for the page to play with. `keep` is the layout to stick to, so that nothing jumps while someone is at it. */
+export function takeApart(art, options, keep = null) {
+  const look = lookOf(options);
+  const { arts, worn } = arrangeItems([art], options);
+  const fit = keep && keep.of === arts[0].width ? keep : { ...layOut(restingBox(arts, worn), look, true), of: arts[0].width };
+  return cutOut(arts, worn, fit, options, look, new Set([0]), 2);
+}
+
+function assemblePuppet(bare, posed, frameFor, options, speed) {
+  const look = lookOf(options);
+  const { arts, worn } = arrangeItems(bare, options);
+  const { width: w, height: h } = arts[0];
+  const rest = restingBox(arts, worn);
+  const [rw, rh] = [rest.right - rest.left, rest.bottom - rest.top];
+  const out = m => both(both([1, 0, 0, 1, rest.left, rest.top], m), [1, 0, 0, 1, -rest.left, -rest.top]);
+  const loop = posed(rw, rh).map(({ art, pose }) => ({ art, pose: out(pose) }));
+  const seconds = (loop.length / FPS) * speed;
+  // Every movement goes round a whole number of times, so the loop has no seam.
+  const clock = tick => round => ((tick / loop.length) * Math.max(1, Math.round(seconds / round))) % 1;
+  const parts = options.parts ?? [];
+
+  const used = new Set(loop.map(l => l.art));
+  const rims = arts.map((art, i) => (used.has(i) ? rim(art, 5) : []));
+  const hulls = new Map(worn.flat().map(({ item, piece }) => [item.id, rim(piece.canvas, 8).map(([x, y]) => [x / piece.canvas.width, y / piece.canvas.height])]));
+  const air = frameFor(rw, rh);
+  let box = air ? { left: rest.left + air.left, right: rest.left + air.right, top: rest.top + air.top, bottom: rest.top + air.bottom } : nowhere();
+  if (!air) {
+    const moved = [0, 0];
+    loop.forEach(({ art, pose }, tick) => {
+      const beat = clock(tick);
+      const spots = spotsAt(parts, w, h, beat);
+      for (const [x, y] of rims[art]) { shove(spots, x, y, moved); grow(box, ...apply(pose, x + moved[0], y + moved[1])); }
+      for (const { item, place } of worn[art]) {
+        const seat = both(pose, seatOf({ ...item, at: ITEMS[item.kind]?.at }, place, spots, beat));
+        const sway = item.how === 'wave' ? Math.min(0.16, (0.07 * place.w) / place.h) : 0;
+        for (const [x, y] of hulls.get(item.id)) for (const dy of sway ? [-sway, sway] : [0]) grow(box, ...apply(seat, x * place.w, (y + dy) * place.h));
+      }
+    });
+  }
+  const window = air && { ...box };
+  const busy = floats(options.extras).length > 0;
+  if (busy) box = addAir(box);
+  const fit = layOut(box, look, false);
+  const turns = loop.some(l => l.pose.some((n, i) => Math.abs(n - IDENTITY[i]) > 1e-9));
+  const puppet = cutOut(arts, worn, fit, options, look, used, 2);
+  const { x: X, y: Y, scale } = fit;
+  const onSheet = m => both(both([scale, 0, 0, scale, X, Y], m), [1 / scale, 0, 0, 1 / scale, -X / scale, -Y / scale]);
+  const clip = window && [X + window.left * scale - puppet.margin, 0, (window.right - window.left) * scale + puppet.margin * 2, Y + window.bottom * scale + puppet.margin];
+  const frames = [];
+  let before = '';
+  loop.forEach(({ art, pose }, tick) => {
+    const beat = clock(tick);
+    if (!busy && !look.rainbow) {
+      // Between two blinks nothing changes, so one picture will do.
+      const state = JSON.stringify([art, pose, spotsAt(parts, w, h, beat), worn[art].map(({ item }) => ITEM_MOVES[item.how] && beat(ITEM_MOVES[item.how].seconds))]);
+      if (state === before) { frames[frames.length - 1].hold++; return; }
+      before = state;
+    }
+    const t = tick / loop.length;
+    const ctx = makeCanvas(fit.width, fit.height, true);
+    if (busy) sprinkle(ctx, look.extras, t, fit.width, fit.height, false);
+    drawPuppet(ctx, puppet, { art, pose: onSheet(pose), beat, turn: t, clip, fine: turns });
+    if (busy) sprinkle(ctx, look.extras, t, fit.width, fit.height, true);
+    frames.push({ canvas: ctx.canvas, hold: 1, art, at: both(onSheet(pose), [scale, 0, 0, scale, X, Y]) });
+  });
+  return { width: fit.width, height: fit.height, frames, places: worn.map(list => list.map(o => o.place)), seat: { x: 0, y: 0, w, h } };
 }

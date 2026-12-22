@@ -22,6 +22,8 @@ import { EXTRAS } from '../js/party.js';
 import { ITEMS, THEMES } from '../js/accessories.js';
 import { trace, edges, both, shift } from '../js/shapes.js';
 import { wrap } from '../js/lettering.js';
+import { bend, shove, whence, FOLDS } from '../js/bend.js';
+import { PART_MOVES, ITEM_MOVES, spotOf, spotsAt, isLocal } from '../js/puppet.js';
 
 test('one side is always exactly 512 and the other never exceeds it', () => {
   for (const [w, h] of [[1000, 1000], [3000, 200], [200, 3000], [5, 4000], [4000, 5], [511, 512], [37, 41], [1, 1]]) {
@@ -318,6 +320,57 @@ test('words are spread evenly over a few lines', () => {
   assert.deepEqual(wrap('happy birthday', widthOf), ['happy', 'birthday']);
   assert.ok(wrap('one two three four five six seven', widthOf).length <= 3);
   assert.equal(wrap('  a   b ', widthOf).join(' '), 'a b');
+});
+
+test('bending never folds, and every point can be traced back', () => {
+  const out = [0, 0];
+  const cases = [{ dx: 30 * FOLDS, dy: 0 }, { dx: 10, dy: -12 }, { grow: 0.36 }, { shut: 0.92 }, { twist: 0.6 }];
+  for (const doing of cases) {
+    const spots = [{ cx: 50, cy: 50, r: 30, ...doing }];
+    for (let x = 15; x <= 85; x += 5) {
+      let last = -Infinity;
+      for (let y = 15; y <= 85; y += 1) {
+        shove(spots, x, y, out);
+        const [px, py] = [x + out[0], y + out[1]];
+        if (!doing.twist && !doing.dx) { assert.ok(py > last, `${JSON.stringify(doing)} keeps its order`); last = py; }
+        whence(spots, px, py, out);
+        assert.ok(Math.hypot(out[0] - x, out[1] - y) < 0.35, `${JSON.stringify(doing)} at ${x}, ${y}: ${out}`);
+      }
+    }
+    shove(spots, 50, 81, out);
+    assert.deepEqual(out, [0, 0], 'nothing moves outside the spot');
+  }
+});
+
+test('a picture that isn’t bent stays the same', () => {
+  const [width, height] = [24, 20];
+  const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 37) % 251));
+  const to = { data: new Uint8ClampedArray(data.length), width, height };
+  bend({ data, width, height }, [0, 0, 1], to, [0, 0, 1], (x, y, p) => { p[0] = x; p[1] = y; });
+  for (let y = 0; y < height - 1; y++) for (let x = 0; x < width - 1; x++) for (let c = 0; c < 4; c++) assert.equal(to.data[(y * width + x) * 4 + c], data[(y * width + x) * 4 + c]);
+});
+
+test('parts and accessories begin and end every round at rest', () => {
+  for (const [name, { at, seconds, pulled }] of Object.entries(PART_MOVES)) {
+    assert.ok(seconds > 0);
+    for (const t of [0, 1]) for (const v of Object.values(at(t))) assert.ok(Math.abs(v) < 1e-6, `${name} at ${t}`);
+    if (pulled !== undefined) assert.ok(at(pulled).pull > 0.99, `${name} carries on from where it was let go`);
+  }
+  for (const [name, { at }] of Object.entries(ITEM_MOVES)) {
+    for (const where of ['head', 'back', undefined]) {
+      const [a, b] = [at(0, { at: where }), at(0.99999, { at: where })];
+      for (const key of Object.keys(a)) assert.ok(Math.abs(Math.sin(a[key] - (b[key] ?? 0))) < 0.01, `${name}: ${key}`);
+    }
+  }
+});
+
+test('a spot takes more along the further it’s pulled', () => {
+  const part = { x: 0.5, y: 0.5, r: 0.1, dx: 0, dy: 0, how: 'swing' };
+  assert.equal(spotOf(part, 100, 100).r, 10);
+  const far = spotOf({ ...part, dx: 0.22 }, 100, 100);
+  assert.ok(far.dx / far.r <= FOLDS + 1e-9);
+  assert.equal(spotsAt([{ ...part, how: '' }], 100, 100, () => 0).length, 0);
+  assert.ok(isLocal({ parts: [part] }) && !isLocal({ parts: [], items: [{ how: '' }] }));
 });
 
 test('stickers keep the chosen order, and new ones find a sensible place', () => {

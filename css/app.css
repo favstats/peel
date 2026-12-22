@@ -230,17 +230,36 @@ input[type='text']::placeholder { color: var(--ink-soft); opacity: 1; }
 .papers label:has(:checked) { box-shadow: 0 0 0 2px var(--ink); }
 .papers label:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
 
+/* Movements for one thing, where the buttons above the preview were */
+#moves { min-width: 0; z-index: 2; flex-wrap: nowrap; }
+#moves[hidden], #stage-bar[hidden] { display: none; }
+.segments.moves { position: relative; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.segments.moves label { flex: none; }
+#moves .button { flex: none; margin-left: auto; }
+.tip { position: absolute; z-index: 2; left: 50%; bottom: 0.9rem; translate: -50% 0; width: max-content; max-width: calc(100% - 1.5rem); box-sizing: border-box; margin: 0; padding: 0.45rem 0.95rem; border-radius: 1.2rem; background: #17275e; color: #fff; font-size: 0.92rem; line-height: 1.35; text-align: center; text-wrap: balance; pointer-events: none; }
+.stage:has(.tip:not([hidden])) .notes { visibility: hidden; }
+.stage.choosing #preview { touch-action: none; animation: here 0.7s 2 ease-in-out; }
+@keyframes here { 50% { transform: scale(1.035); } }
+.part-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.7rem; }
+.part-row .button { padding: 0.5rem 1rem; font-size: 0.92rem; background: var(--liner); }
+.part-row .button:hover:not(:disabled) { background: var(--liner-print); }
+.parts { display: contents; }
+.parts button { padding: 0.4rem 0.8rem; border: 2px solid var(--line); border-radius: 999px; background: var(--paper); color: inherit; font: inherit; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+.parts button[aria-pressed='true'] { border-color: var(--ink); }
+
 /* What's being held, and the frame round it */
 .hands { position: absolute; z-index: 1; pointer-events: none; }
 .hands > * { position: absolute; left: 0; top: 0; }
-.hands canvas { visibility: hidden; scale: 1; filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.3)); }
-.hands.up canvas { visibility: visible; }
-.hands.up.busy canvas { scale: 1.05; filter: drop-shadow(0 14px 12px rgb(20 10 50 / 0.35)); }
-.hands canvas { transition: scale 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.5), filter 0.16s; }
+.hands #live { max-width: none; }
+.stage:has(#live:not([hidden])) #preview { cursor: grab; }
 .hold { box-sizing: border-box; border: 2px dashed #17275e; border-radius: 0.5rem; outline: 2px solid rgb(255 255 255 / 0.85); outline-offset: 0; cursor: grab; pointer-events: auto; touch-action: none; }
 .hold:focus-visible { outline: 3px solid #fff; outline-offset: 1px; }
 .busy .hold { cursor: grabbing; border-color: transparent; outline-color: transparent; }
-.busy .off { opacity: 0; }
+.busy .off, .busy .hold.round .grow { opacity: 0; }
+.hold.round { border-radius: 50%; }
+.hold.round .off { left: calc(14.6% - 0.875rem); top: calc(14.6% - 0.875rem); }
+.hold.round .grow { right: calc(14.6% - 0.875rem); bottom: calc(14.6% - 0.875rem); }
+.stage #preview { cursor: grab; }
 .hold button { position: absolute; width: 1.75rem; height: 1.75rem; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #17275e; color: #fff; font: 700 1.05rem/1 Onest, sans-serif; cursor: pointer; }
 .hold button::before { content: ''; position: absolute; inset: -0.5rem; }
 .off { left: -0.95rem; top: -0.95rem; }

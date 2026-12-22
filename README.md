@@ -9,7 +9,8 @@ Drop in a picture, get a sticker or emoji for Telegram, WhatsApp, Discord or Sla
 - Hides or removes plain backgrounds, trims empty space, and adds an optional outline and shadow
 - Spots stray pixels that would get an outline of their own, and cleans them up if you ask
 - Makes moving stickers from animated GIFs and WebPs, from Photoshop's frame animation, from layers used as pages of a flipbook, or by adding one of 14 ready-made movements
-- Dresses stickers up with 36 accessories in six themes, each drawn three ways: glossy, puffy or doodled. Drag, resize and turn them right on the preview
+- Moves single parts too: pull on an ear or a tail and it keeps swinging that way, or make an eye blink
+- Dresses stickers up with 36 accessories in six themes, each drawn three ways: glossy, puffy or doodled. Drag, resize and turn them right on the preview, and let each swing, bounce, grow, spin or wave
 - Adds words in chunky sticker lettering
 - Throws a party to match the theme, with confetti, hearts, sparkles, bubbles, music, snow, petals, bats or a rainbow outline
 - Gives every sticker its own movement and outfit, or shares one with all of them
@@ -63,7 +64,9 @@ Then open <http://localhost:8000>. Opening `index.html` directly won't work, bec
 | `js/motion.js`, `js/party.js` | Movements, and the confetti |
 | `js/accessories.js`, `js/shapes.js` | The accessories and themes, as plain shapes |
 | `js/craft.js`, `js/lettering.js` | Draws those shapes and words as glossy, puffy or doodled |
-| `js/dress.js`, `js/hands.js` | Finds where things go on a sticker, and moves them by hand |
+| `js/dress.js` | Finds where things go on a sticker |
+| `js/bend.js`, `js/puppet.js` | Bends the artwork like rubber, and moves parts and accessories by themselves |
+| `js/hands.js`, `js/live.js` | Dragging and pulling on the preview, drawn at the screen's own pace |
 | `js/targets.js`, `js/save.js` | Each app's rules, and fitting a file to them |
 | `js/video.js`, `js/webm.js` | Encodes VP9 with transparency and writes the WebM file |
 | `js/webp.js`, `js/gif.js` | Writes WebP (Safari can't by itself) and GIF |
